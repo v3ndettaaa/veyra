@@ -109,7 +109,35 @@ veyra/
 
 ## Getting Started
 
-### Prerequisites
+### Install or update (Linux x86_64)
+
+Run as your regular user, without `sudo`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/v3ndettaaa/veyra/main/install.sh | bash
+```
+
+The [installer](install.sh) downloads the latest stable release, verifies the archive against the published SHA-256 checksum, and installs `~/.local/bin/veyra`, a desktop launcher and an icon. It requires Bash, curl, GNU coreutils, sed, tar and gzip. To run Veyra, use a Wayland or X11 desktop with a Vulkan driver.
+
+Open **Veyra** from your application menu or run `~/.local/bin/veyra`. To update, run the same command again and restart Veyra. Your settings and AppImages stay in place.
+
+### Uninstall
+
+Close Veyra first. For installations made with `install.sh`, remove the executable, launcher and icon while keeping your settings:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/v3ndettaaa/veyra/main/install.sh | bash -s -- --uninstall
+```
+
+To also delete Veyra's preferences and per-AppImage settings (including launch arguments, pins and custom update URLs), use `--purge` instead:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/v3ndettaaa/veyra/main/install.sh | bash -s -- --purge
+```
+
+Both options keep your AppImage files, their desktop launchers and their icons. You can also run `bash install.sh --uninstall` or `bash install.sh --purge` offline from a local checkout.
+
+### Build prerequisites
 
 - **Rust** `1.88+` (Edition 2024)
 - **Linux** with Wayland or X11 and a Vulkan driver

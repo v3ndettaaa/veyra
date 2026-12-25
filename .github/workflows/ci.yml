@@ -16,6 +16,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test installer removal options
+        run: bash tests/installer.sh
+
       - name: Install Linux desktop & Vulkan build dependencies
         run: |
           sudo apt-get update

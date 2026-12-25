@@ -602,7 +602,9 @@ fn wildcard_matches(pattern: &str, text: &str) -> bool {
 
 fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .user_agent("Veyra/0.1 (Linux Control Center; zsync delta updater)")
+        .user_agent(concat!(
+            "Veyra/", env!("CARGO_PKG_VERSION"), " (Linux Control Center; zsync delta updater)"
+        ))
         .build()
         .into()
 }

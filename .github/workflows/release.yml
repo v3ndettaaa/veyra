@@ -59,7 +59,7 @@ jobs:
           cp target/release/veyra dist/veyra-pkg/
           cp assets/dev.veyra.ControlCenter.desktop dist/veyra-pkg/
           cp assets/icons/veyra.svg dist/veyra-pkg/
-          cp README.md dist/veyra-pkg/
+          cp README.md install.sh dist/veyra-pkg/
           tar -czf "dist/veyra-${TAG}-x86_64-linux.tar.gz" -C dist/veyra-pkg .
 
       - name: Build AppImage with embedded zsync update info

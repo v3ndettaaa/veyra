@@ -770,7 +770,7 @@ fn render_about_tab(shell: &VeyraShell, _cx: &mut Context<VeyraShell>) -> impl I
                                 .text_size(px(20.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_primary)
-                                .child("Veyra 0.1.0"),
+                                .child(concat!("Veyra ", env!("CARGO_PKG_VERSION"))),
                         )
                         .child(div().text_xs().text_color(p.text_muted).child(
                             "GPU-accelerated Linux Control Center & AppImage Hub · Rust + GPUI",
