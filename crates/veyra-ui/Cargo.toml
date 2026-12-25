@@ -1,0 +1,15 @@
+[package]
+name = "veyra-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+gpui-kit.workspace = true
+smol.workspace = true
+veyra-appimage.workspace = true
+veyra-core.workspace = true
+veyra-packages.workspace = true
+veyra-system.workspace = true
+veyra-theme.workspace = true

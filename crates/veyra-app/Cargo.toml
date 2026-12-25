@@ -1,0 +1,15 @@
+[package]
+name = "veyra-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "veyra"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+tracing-subscriber.workspace = true
+veyra-core.workspace = true
+veyra-ui.workspace = true

@@ -1,0 +1,9 @@
+pub mod appimages;
+pub mod connectivity;
+pub mod devices;
+pub mod monitor;
+pub mod overview;
+pub mod packages;
+pub mod services;
+pub mod settings;
+pub mod storage;

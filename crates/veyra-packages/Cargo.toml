@@ -1,0 +1,13 @@
+[package]
+name = "veyra-packages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dirs.workspace = true
+serde.workspace = true
+veyra-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

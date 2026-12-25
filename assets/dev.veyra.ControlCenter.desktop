@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Veyra
+GenericName=Linux Control Center
+Comment=A modern, GPU-accelerated Linux Control Center and AppImage Hub
+Exec=veyra
+Icon=preferences-system
+Terminal=false
+Categories=System;Settings;Utility;
+StartupWMClass=dev.veyra.ControlCenter
+Keywords=control center;appimage;packages;monitor;systemd;arch;linux;

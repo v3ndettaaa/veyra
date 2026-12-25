@@ -1,0 +1,62 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/veyra-core",
+    "crates/veyra-theme",
+    "crates/veyra-appimage",
+    "crates/veyra-packages",
+    "crates/veyra-system",
+    "crates/veyra-ui",
+    "crates/veyra-app",
+]
+default-members = ["crates/veyra-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+# Internal workspace crates
+veyra-core = { path = "crates/veyra-core" }
+veyra-theme = { path = "crates/veyra-theme" }
+veyra-appimage = { path = "crates/veyra-appimage" }
+veyra-packages = { path = "crates/veyra-packages" }
+veyra-system = { path = "crates/veyra-system" }
+veyra-ui = { path = "crates/veyra-ui" }
+
+# UI framework (GPUI 0.3 + GPUI Base + GPUI Component + default assets)
+gpui-kit = "1.1.0"
+
+# Core utilities
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+dirs = "6.0"
+chrono = { version = "0.4", features = ["serde"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+smol = "2.0"
+
+# Networking & cryptographic hashing (AppImage zsync delta updates, GitHub releases, AUR RPC)
+ureq = { version = "3.0", features = ["json"] }
+sha1 = "0.10"
+md4 = "0.10"
+hex = "0.4"
+
+# System telemetry & utilities
+sysinfo = "0.33"
+walkdir = "2.5"
+tempfile = "3.15"
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
