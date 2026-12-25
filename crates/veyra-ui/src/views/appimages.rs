@@ -1,8 +1,8 @@
 use crate::shell::VeyraShell;
-use crate::state::AppImageFilter;
+use crate::state::{AppImageFilter, ConfirmAction, ConfirmDialog};
 use crate::widgets::{
-    BtnTone, empty_state, meta_row, section_heading, segment_item, segmented_track, status_dot,
-    tag, veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input, veyra_toggle,
+    BtnTone, app_icon_view, empty_state, meta_row, section_heading, segment_item, segmented_track,
+    status_dot, tag, veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input, veyra_toggle,
 };
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -67,14 +67,14 @@ pub fn render_appimages(
         .map(|g| g.reclaimable_bytes)
         .sum();
 
-    // Full-bleed Lycoris 3-column proportion: Fixed Master List (360px) + Open Centered Detail Canvas
+    let (list_width, inset) = crate::widgets::split_widths(window);
     h_flex()
         .size_full()
         .overflow_hidden()
         // LEFT MASTER LIST PANE
         .child(
             v_flex()
-                .w(px(360.0))
+                .w(px(list_width))
                 .h_full()
                 .flex_shrink_0()
                 .overflow_hidden()
@@ -107,7 +107,7 @@ pub fn render_appimages(
                                     )),
                                 )
                                 .child(
-                                    veyra_icon_btn("ai-rescan", IconName::RefreshCw, false, p)
+                                    veyra_icon_btn("ai-rescan", IconName::RefreshCw, "Rescan AppImages", false, p)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.rescan_appimages(cx);
                                         })),
@@ -123,11 +123,12 @@ pub fn render_appimages(
                                 };
                                 segment_item(
                                     SharedString::from(format!("ai-seg-{}", f.label())),
-                                    format!("{} {}", f.label(), count),
+                                    if list_width < 340. { f.label().to_string() } else { format!("{} {}", f.label(), count) },
                                     shell.appimage_filter == f,
                                     p,
                                 )
-                                .flex_1()
+                                .px(px(4.))
+                                .flex_grow(1.)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.appimage_filter = f;
                                     cx.notify();
@@ -175,8 +176,22 @@ pub fn render_appimages(
                                     BtnTone::Subtle,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.clean_duplicate_appimages(cx);
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.request_confirm(
+                                        ConfirmDialog {
+                                            title: "Clean duplicate AppImage copies?".into(),
+                                            message: format!(
+                                                "Older copies across {dup_count} duplicate group(s) will be removed while keeping the newest managed build."
+                                            ),
+                                            detail: Some(format!(
+                                                "Reclaims {} of disk space",
+                                                format_bytes(dup_reclaim)
+                                            )),
+                                            confirm_label: "Clean old copies".into(),
+                                            action: ConfirmAction::CleanDuplicateAppImages,
+                                        },
+                                        cx,
+                                    );
                                 })),
                             ),
                     )
@@ -216,7 +231,7 @@ pub fn render_appimages(
                                         .id(SharedString::from(format!("ai-row-{}", item.id)))
                                         .w_full()
                                         .px(px(10.0))
-                                        .py(px(8.0))
+                                        .py(px(shell.config.appearance.density.row_padding_y()))
                                         .rounded(px(6.0))
                                         .bg(if is_sel {
                                             p.accent_wash
@@ -246,7 +261,12 @@ pub fn render_appimages(
                                                         .items_center()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .child(status_dot(dot_color))
+                                                        .child(app_icon_view(
+                                                            item.resolved_icon.as_deref(),
+                                                            &item.display_name,
+                                                        28.0,
+                                                            p,
+                                                        ))
                                                         .child(
                                                             v_flex()
                                                                 .flex_1()
@@ -262,7 +282,7 @@ pub fn render_appimages(
                                                                             div()
                                                                                 .flex_1()
                                                                                 .min_w_0()
-                                                                                .text_size(px(13.0))
+                                                                                .text_sm()
                                                                                 .font_weight(FontWeight::MEDIUM)
                                                                                 .text_color(p.text_primary)
                                                                                 .truncate()
@@ -284,19 +304,25 @@ pub fn render_appimages(
                                                                         }),
                                                                 )
                                                                 .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .font_family(mono.clone())
-                                                                        .text_color(p.text_muted)
-                                                                        .truncate()
-                                                                        .child(format!(
-                                                                            "{}{}",
-                                                                            item.version
-                                                                                .as_deref()
-                                                                                .map(|v| format!("v{v} · "))
-                                                                                .unwrap_or_default(),
-                                                                            format_bytes(item.size_bytes),
-                                                                        )),
+                                                                    h_flex()
+                                                                        .gap(px(6.0))
+                                                                        .items_center()
+                                                                        .child(status_dot(dot_color))
+                                                                        .child(
+                                                                            div()
+                                                                                .text_xs()
+                                                                                .font_family(mono.clone())
+                                                                                .text_color(p.text_muted)
+                                                                                .truncate()
+                                                                                .child(format!(
+                                                                                    "{}{}",
+                                                                                    item.version
+                                                                                        .as_deref()
+                                                                                        .map(|v| format!("v{v} · "))
+                                                                                        .unwrap_or_default(),
+                                                                                    format_bytes(item.size_bytes),
+                                                                                )),
+                                                                        ),
                                                                 ),
                                                         ),
                                                 )
@@ -324,6 +350,7 @@ pub fn render_appimages(
                                                             veyra_icon_btn(
                                                                 SharedString::from(format!("ai-run-{}", item.id)),
                                                                 IconName::Play,
+                                                                "Launch AppImage",
                                                                 false,
                                                                 p,
                                                             )
@@ -348,13 +375,12 @@ pub fn render_appimages(
                 .h_full()
                 .bg(p.bg_canvas)
                 .overflow_y_scroll()
-                .px(px(36.0))
+                .px(px(inset))
                 .py(px(28.0))
                 .child(
                     div()
                         .w_full()
                         .flex()
-                        .justify_center()
                         .child(if let Some(item) = selected {
                     let avail = shell.appimage_updates.get(&item.id).cloned();
                     let item_check = item.clone();
@@ -387,29 +413,42 @@ pub fn render_appimages(
                                 .child(
                                     h_flex()
                                         .justify_between()
-                                        .items_start()
-                                        .gap(px(8.0))
+                                        .items_center()
+                                        .gap(px(12.0))
                                         .child(
-                                            v_flex()
+                                            h_flex()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .gap(px(3.0))
+                                                .gap(px(14.0))
+                                                .items_center()
+                                                .child(app_icon_view(
+                                                    item.resolved_icon.as_deref(),
+                                                    &item.display_name,
+                                                            52.0,
+                                                    p,
+                                                ))
                                                 .child(
-                                                    div()
-                                                        .text_size(px(17.0))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(p.text_primary)
-                                                        .truncate()
-                                                        .child(item.display_name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(p.text_muted)
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(3.0))
                                                         .child(
-                                                            item.comment
-                                                                .clone()
-                                                                .unwrap_or_else(|| item.kind.label().to_string()),
+                                                            div()
+                                                                .text_size(px(21.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(p.text_primary)
+                                                                .truncate()
+                                                                .child(item.display_name.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(p.text_muted)
+                                                                .child(
+                                                                    item.comment
+                                                                        .clone()
+                                                                        .unwrap_or_else(|| item.kind.label().to_string()),
+                                                                ),
                                                         ),
                                                 ),
                                         )
@@ -421,6 +460,7 @@ pub fn render_appimages(
                                                 } else {
                                                     IconName::Star
                                                 },
+                                                if item.overrides.pinned { "Unpin AppImage" } else { "Pin AppImage" },
                                                 item.overrides.pinned,
                                                 p,
                                             )
@@ -463,8 +503,8 @@ pub fn render_appimages(
                                             el.child(
                                                 veyra_btn(
                                                     "ai-ins-folder",
-                                                    "Open folder",
-                                                    None,
+                                                        "Open folder",
+                                                        Some(IconName::FolderOpen),
                                                     BtnTone::Subtle,
                                                     p,
                                                 )
@@ -482,7 +522,25 @@ pub fn render_appimages(
                                                 p,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.uninstall_appimage(item_uninstall.clone(), cx);
+                                                this.request_confirm(
+                                                    ConfirmDialog {
+                                                        title: format!(
+                                                            "Uninstall {}?",
+                                                            item_uninstall.display_name
+                                                        ),
+                                                        message: "This removes the AppImage binary, its desktop launcher entry, and any stored rollback backup.".into(),
+                                                        detail: Some(format!(
+                                                            "{} ({})",
+                                                            item_uninstall.path.display(),
+                                                            format_bytes(item_uninstall.size_bytes)
+                                                        )),
+                                                        confirm_label: "Uninstall".into(),
+                                                        action: ConfirmAction::UninstallAppImage(
+                                                            Box::new(item_uninstall.clone()),
+                                                        ),
+                                                    },
+                                                    cx,
+                                                );
                                             })),
                                         ),
                                 ),
@@ -525,10 +583,11 @@ pub fn render_appimages(
                                     h_flex()
                                         .justify_between()
                                         .items_center()
-                                        .child(section_heading("Binary delta updates (zsync)", p))
+                                        .flex_wrap()
+                                        .child(section_heading("Updates", p))
                                         .child(tag(
                                             if item.supports_zsync() {
-                                                "Delta ready"
+                                                "zsync"
                                             } else {
                                                 "Manual URL"
                                             },
@@ -548,7 +607,11 @@ pub fn render_appimages(
                                     div()
                                         .text_xs()
                                         .text_color(p.text_muted)
-                                        .child("Downloads only changed blocks over HTTP Range requests and verifies SHA-1 before atomic swap."),
+                                        .child(if item.supports_zsync() {
+                                            "Only changed blocks are downloaded. The file is verified before replacement."
+                                        } else {
+                                            "Set an update URL below to check for new versions."
+                                        }),
                                 )
                                 .when_some(avail.clone(), |el, av| {
                                     let (bg, fg) = if av.up_to_date {
@@ -583,10 +646,11 @@ pub fn render_appimages(
                                 .child(
                                     h_flex()
                                         .gap(px(6.0))
+                                        .flex_wrap()
                                         .child(
                                             veyra_btn(
                                                 "ai-chk-delta",
-                                                "Check update",
+                                                "Check for updates",
                                                 Some(IconName::RotateCw),
                                                 BtnTone::Subtle,
                                                 p,
@@ -687,6 +751,7 @@ pub fn render_appimages(
                                         )
                                         .child(
                                             veyra_toggle("ai-extract-tog", item.overrides.extract_and_run, p)
+                                                .aria_label("Run without FUSE")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.set_appimage_extract_and_run(
                                                         &item_extract,

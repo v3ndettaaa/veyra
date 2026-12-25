@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use veyra_core::{AppImageConfig, spawn_detached};
+use veyra_core::{AppImageConfig, IconResolver, spawn_detached};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppImageStatus {
@@ -42,6 +42,8 @@ pub struct AppImageItem {
     pub comment: Option<String>,
     pub categories: Vec<String>,
     pub icon_path: Option<String>,
+    #[serde(default)]
+    pub resolved_icon: Option<PathBuf>,
     pub desktop_file: Option<PathBuf>,
     pub status: AppImageStatus,
     pub squashfs_offset: Option<u64>,
@@ -104,6 +106,7 @@ impl AppImageManager {
     pub fn scan(&self) -> ScanReport {
         let managed_dir = self.config.managed_dir_path();
         let desktop_index = index_user_desktop_entries();
+        let icon_resolver = IconResolver::build();
         let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
         let mut items = Vec::new();
 
@@ -197,6 +200,13 @@ impl AppImageManager {
             };
 
             let family_key = normalize_family_key(&display_name, &file_stem);
+            let icon_spec = desktop.as_ref().and_then(|d| d.icon.clone());
+            let resolved_icon = icon_spec
+                .as_deref()
+                .and_then(|s| icon_resolver.resolve(s))
+                .or_else(|| icon_resolver.resolve(&id))
+                .or_else(|| icon_resolver.resolve(&display_name))
+                .or_else(|| icon_resolver.resolve(&family_key));
 
             items.push(AppImageItem {
                 id,
@@ -213,7 +223,8 @@ impl AppImageManager {
                     .as_ref()
                     .map(|d| d.categories.clone())
                     .unwrap_or_default(),
-                icon_path: desktop.as_ref().and_then(|d| d.icon.clone()),
+                icon_path: icon_spec,
+                resolved_icon,
                 desktop_file: desktop.as_ref().and_then(|d| d.path.clone()),
                 status,
                 squashfs_offset: probe.squashfs_offset,

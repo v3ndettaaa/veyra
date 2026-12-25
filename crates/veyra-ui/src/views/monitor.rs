@@ -1,5 +1,5 @@
 use crate::shell::VeyraShell;
-use crate::state::ProcessSort;
+use crate::state::{ConfirmAction, ConfirmDialog, ProcessSort};
 use crate::widgets::{
     BtnTone, hairline_bar, section_heading, segment_item, segmented_track, sparkline, tag,
     veyra_btn_sm, veyra_input,
@@ -63,14 +63,14 @@ pub fn render_monitor(
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(px(23.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_primary)
                                 .child("System Monitor"),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(rems(0.82))
                                 .text_color(p.text_muted)
                                 .child(format!(
                                     "{} · Load {:.2} {:.2} {:.2}",
@@ -127,21 +127,21 @@ pub fn render_monitor(
                             for (idx, &usage) in snap.per_core_usage.iter().enumerate() {
                                 grid = grid.child(
                                     v_flex()
-                                        .w(px(58.0))
+                                        .w(px(64.0))
                                         .gap(px(3.0))
                                         .child(
                                             h_flex()
                                                 .justify_between()
                                                 .child(
                                                     div()
-                                                        .text_size(px(10.5))
+                                                        .text_size(px(11.5))
                                                         .font_family(mono.clone())
                                                         .text_color(p.text_muted)
                                                         .child(format!("C{idx}")),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(10.5))
+                                                        .text_size(px(11.5))
                                                         .font_family(mono.clone())
                                                         .text_color(p.text_secondary)
                                                         .child(format!("{:.0}%", usage)),
@@ -341,7 +341,7 @@ pub fn render_monitor(
                             h_flex()
                                 .w_full()
                                 .px(px(6.0))
-                                .py(px(6.0))
+                                .py(px(shell.config.appearance.density.row_padding_y() - 2.))
                                 .border_b_1()
                                 .border_color(p.hairline)
                                 .items_center()
@@ -411,7 +411,19 @@ pub fn render_monitor(
                                                 p,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.signal_process(pid, &pname2, true, cx);
+                                                this.request_confirm(
+                                                    ConfirmDialog {
+                                                        title: format!("Force kill {pname2}?"),
+                                                        message: "Sending SIGKILL terminates the process immediately without letting it save open files or state.".into(),
+                                                        detail: Some(format!("PID {pid} · {pname2}")),
+                                                        confirm_label: "Kill process".into(),
+                                                        action: ConfirmAction::KillProcess {
+                                                            pid,
+                                                            name: pname2.clone(),
+                                                        },
+                                                    },
+                                                    cx,
+                                                );
                                             })),
                                         ),
                                 ),

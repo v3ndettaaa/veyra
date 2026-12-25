@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use veyra_core::run_capture;
+use veyra_core::{run_capture, sniff_icon_extension};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DesktopEntry {
@@ -322,10 +322,13 @@ pub fn extract_appimage_metadata(
     if let Some(icon_src) = found_icon_src {
         let icons_dir = veyra_core::VeyraConfig::data_dir().join("icons");
         if fs::create_dir_all(&icons_dir).is_ok() {
-            let ext = icon_src
-                .extension()
-                .and_then(|e| e.to_str())
-                .filter(|e| *e == "svg" || *e == "png")
+            let ext = sniff_icon_extension(&icon_src)
+                .or_else(|| {
+                    icon_src
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .filter(|e| *e == "svg" || *e == "png")
+                })
                 .unwrap_or("png");
             let dest = icons_dir.join(format!("{slug}.{ext}"));
             if fs::copy(&icon_src, &dest).is_ok() {
@@ -336,6 +339,83 @@ pub fn extract_appimage_metadata(
 
     let _ = fs::remove_dir_all(&tmp_dir);
     (found_desktop, installed_icon)
+}
+
+/// Safely extracts and caches a preview icon for an unintegrated Type 2 AppImage into
+/// `~/.cache/veyra/icons/<id>.<png|svg>` without ever executing the AppImage binary.
+pub fn extract_cached_preview_icon(
+    appimage_path: &Path,
+    squashfs_offset: Option<u64>,
+    id: &str,
+) -> Option<PathBuf> {
+    let cache_dir = dirs::cache_dir()?.join("veyra").join("icons");
+    for ext in ["png", "svg", "webp", "jpg"] {
+        let existing = cache_dir.join(format!("{id}.{ext}"));
+        if existing.is_file() {
+            return Some(existing);
+        }
+    }
+    let offset = squashfs_offset?;
+
+    let tmp_dir = std::env::temp_dir().join(format!("veyra-ic-{}-{}", id, std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).ok()?;
+
+    let offset_str = offset.to_string();
+    let app_str = appimage_path.to_string_lossy().to_string();
+    let dest_str = tmp_dir.to_string_lossy().to_string();
+
+    // Extract root icon candidates safely via unsquashfs (top-level only, super fast)
+    let _ = run_capture(
+        "unsquashfs",
+        &[
+            "-o",
+            &offset_str,
+            "-f",
+            "-d",
+            &dest_str,
+            &app_str,
+            ".DirIcon",
+            "*.png",
+            "*.svg",
+        ],
+    );
+
+    let mut png_pick: Option<PathBuf> = None;
+    let mut svg_pick: Option<PathBuf> = None;
+    let mut diricon_pick: Option<PathBuf> = None;
+
+    if let Ok(entries) = fs::read_dir(&tmp_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if fname == ".DirIcon" {
+                diricon_pick = Some(p);
+            } else if fname.ends_with(".png") && png_pick.is_none() {
+                png_pick = Some(p);
+            } else if fname.ends_with(".svg") && svg_pick.is_none() {
+                svg_pick = Some(p);
+            }
+        }
+    }
+
+    let picked = png_pick.or(diricon_pick).or(svg_pick);
+    let mut cached = None;
+    if let Some(src) = picked
+        && let Some(ext) = sniff_icon_extension(&src)
+        && fs::create_dir_all(&cache_dir).is_ok()
+    {
+        let dest = cache_dir.join(format!("{id}.{ext}"));
+        if fs::copy(&src, &dest).is_ok() {
+            cached = Some(dest);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+    cached
 }
 
 pub fn user_applications_dir() -> PathBuf {

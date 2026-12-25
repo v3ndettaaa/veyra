@@ -1,8 +1,19 @@
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::path::Path;
 use veyra_theme::VeyraPalette;
+
+/// Keep enough room for the inspector at the minimum window width.
+pub fn split_widths(window: &Window) -> (f32, f32) {
+    let width = f32::from(window.viewport_size().width);
+    (
+        (width * 0.3).clamp(300., 400.),
+        if width < 1080. { 18. } else { 36. },
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BtnTone {
@@ -10,7 +21,7 @@ pub enum BtnTone {
     Subtle,
     /// Borderless toolbar / inline ghost action (`Check updates`, `Apps`).
     Ghost,
-    /// Refined translucent accent CTA (`Launch`, `Apply delta`, `Integrate`).
+    /// Primary action (`Launch`, `Apply delta`, `Integrate`).
     Accent,
     /// Calm at rest, gentle crimson wash only on hover (`Uninstall`, `Kill`).
     Danger,
@@ -44,13 +55,13 @@ pub fn veyra_btn(
             p.text_primary,
         ),
         BtnTone::Accent => (
-            p.accent_wash,
-            p.accent_wash_hover,
-            p.accent_wash,
-            p.accent_border,
+            p.accent,
+            p.accent_hover,
             p.accent,
             p.accent,
             p.accent_hover,
+            p.accent_fg,
+            p.accent_fg,
         ),
         BtnTone::Danger => (
             p.bg_control,
@@ -65,14 +76,16 @@ pub fn veyra_btn(
 
     div()
         .id(id)
-        .h(px(28.0))
+        .role(Role::Button)
+        .h(px(30.0))
         .px(px(11.0))
         .rounded(px(6.0))
         .bg(bg)
         .border_1()
         .border_color(border)
         .text_color(fg)
-        .text_xs()
+        .text_size(rems(0.82))
+        .whitespace_nowrap()
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
@@ -80,13 +93,17 @@ pub fn veyra_btn(
         .gap(px(6.0))
         .flex_shrink_0()
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(hover_fg))
+        .hover(move |s| {
+            s.bg(hover_bg)
+                .border_color(hover_border)
+                .text_color(hover_fg)
+        })
         .active(move |s| s.bg(active_bg))
-        .when_some(icon, |el, ic| el.child(Icon::new(ic).size(px(13.0))))
+        .when_some(icon, |el, ic| el.child(Icon::new(ic).size(px(14.0))))
         .child(label.into())
 }
 
-/// Compact 24px quiet button for dense list rows and inline actions.
+/// Compact button for dense list rows and inline actions.
 pub fn veyra_btn_sm(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -94,13 +111,17 @@ pub fn veyra_btn_sm(
     tone: BtnTone,
     p: &VeyraPalette,
 ) -> Stateful<Div> {
-    veyra_btn(id, label, icon, tone, p).h(px(24.0)).px(px(9.0))
+    veyra_btn(id, label, icon, tone, p)
+        .h(px(26.0))
+        .px(px(9.0))
+        .text_xs()
 }
 
 /// Minimal 28x28 borderless icon button with subtle hover lift.
 pub fn veyra_icon_btn(
     id: impl Into<ElementId>,
     icon: IconName,
+    hint: &'static str,
     active: bool,
     p: &VeyraPalette,
 ) -> Stateful<Div> {
@@ -109,17 +130,16 @@ pub fn veyra_icon_btn(
     } else {
         hsla(0., 0., 0., 0.)
     };
-    let fg = if active {
-        p.text_primary
-    } else {
-        p.text_muted
-    };
+    let fg = if active { p.text_primary } else { p.text_muted };
     let hover_bg = p.bg_hover;
     let active_bg = p.bg_selected;
     let hover_fg = p.text_primary;
 
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(hint)
+        .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
         .size(px(28.0))
         .rounded(px(6.0))
         .bg(bg)
@@ -131,12 +151,10 @@ pub fn veyra_icon_btn(
         .text_color(fg)
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg))
-        .child(Icon::new(icon).size(px(14.0)))
+        .child(Icon::new(icon).size(px(16.0)))
 }
 
-/// Slim, jewel-calibrated toggle switch (`30px x 16px`) inspired by Lycoris:
-/// Hollow recessed OFF pill with crisp hairline border and silver knob;
-/// deep jewel-toned ON track with luminous rim and crisp white knob.
+/// Toggle with a high-contrast thumb on both light and dark surfaces.
 pub fn veyra_toggle(id: impl Into<ElementId>, checked: bool, p: &VeyraPalette) -> Stateful<Div> {
     // Deepen bright/pastel accents on dark mode so the ON pill looks sleek & refined, never cartoonish.
     let on_track = if p.is_dark {
@@ -218,8 +236,14 @@ pub fn veyra_toggle(id: impl Into<ElementId>, checked: bool, p: &VeyraPalette) -
 
     div()
         .id(id)
-        .w(px(30.0))
-        .h(px(16.0))
+        .role(Role::Switch)
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .w(px(32.0))
+        .h(px(18.0))
         .px(px(2.0))
         .rounded_full()
         .bg(track_bg)
@@ -234,7 +258,7 @@ pub fn veyra_toggle(id: impl Into<ElementId>, checked: bool, p: &VeyraPalette) -
         .hover(move |s| s.bg(track_hover).border_color(track_hover_border))
         .child(
             div()
-                .size(px(10.0))
+                .size(px(12.0))
                 .rounded_full()
                 .bg(knob_bg)
                 .when(checked, |k| k.shadow_xs()),
@@ -253,11 +277,7 @@ pub fn veyra_input(
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     let bg = if focused { p.bg_surface } else { p.bg_input };
     let hover_bg = if focused { p.bg_surface } else { p.bg_control };
-    let border = if focused {
-        p.accent_border
-    } else {
-        p.border_control
-    };
+    let border = if focused { p.accent } else { p.border_control };
     let hover_border = if focused {
         p.accent
     } else {
@@ -269,11 +289,7 @@ pub fn veyra_input(
         p.text_muted
     };
 
-    let mut inner = Input::new(state)
-        .appearance(false)
-        .small()
-        .cleanable(true)
-        .h_full();
+    let mut inner = Input::new(state).appearance(false).small().cleanable(true);
     if let Some(ic) = prefix_icon {
         inner = inner.prefix(Icon::new(ic).size(px(13.0)).text_color(icon_color));
     }
@@ -281,7 +297,8 @@ pub fn veyra_input(
     div()
         .id(id)
         .w_full()
-        .h(px(30.0))
+        .h(px(32.0))
+        .flex_shrink_0()
         .rounded(px(6.0))
         .bg(bg)
         .border_1()
@@ -289,13 +306,13 @@ pub fn veyra_input(
         .flex()
         .items_center()
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-        .child(div().flex_1().h_full().min_w_0().child(inner))
+        .child(div().flex_1().min_w_0().child(inner))
 }
 
 /// Lycoris-style unified segmented control (`Simple | Split`, `Off | SSH | GPG`).
 pub fn segmented_track(p: &VeyraPalette) -> Div {
     h_flex()
-        .h(px(28.0))
+        .h(px(30.0))
         .p(px(2.0))
         .rounded(px(7.0))
         .bg(p.bg_segment_track)
@@ -336,7 +353,9 @@ pub fn segment_item(
 
     div()
         .id(id)
-        .h(px(22.0))
+        .role(Role::Button)
+        .aria_selected(selected)
+        .h(px(24.0))
         .px(px(10.0))
         .rounded(px(5.0))
         .bg(bg)
@@ -346,6 +365,7 @@ pub fn segment_item(
         .items_center()
         .justify_center()
         .text_xs()
+        .whitespace_nowrap()
         .font_weight(if selected {
             FontWeight::MEDIUM
         } else {
@@ -366,12 +386,12 @@ pub fn setting_row(
 ) -> Div {
     h_flex()
         .w_full()
-        .py(px(13.0))
+        .py(px(11.0))
         .border_b_1()
         .border_color(p.hairline)
         .justify_between()
         .items_center()
-        .gap(px(24.0))
+        .gap(px(16.0))
         .child(
             v_flex()
                 .flex_1()
@@ -385,7 +405,7 @@ pub fn setting_row(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(rems(0.81))
                         .text_color(p.text_muted)
                         .child(description.into()),
                 ),
@@ -393,13 +413,12 @@ pub fn setting_row(
         .child(div().flex_shrink_0().child(control))
 }
 
-/// Subtle Title-Case section heading.
 pub fn section_heading(title: impl Into<SharedString>, p: &VeyraPalette) -> Div {
     div()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text_secondary)
-        .pb(px(6.0))
+        .text_size(rems(0.94))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text_primary)
+        .pb(px(4.0))
         .child(title.into())
 }
 
@@ -417,7 +436,7 @@ pub fn keycap(label: impl Into<SharedString>, p: &VeyraPalette) -> Div {
         .items_center()
         .justify_center()
         .text_color(p.text_muted)
-        .text_size(px(10.5))
+        .text_size(px(11.0))
         .child(label.into())
 }
 
@@ -467,63 +486,65 @@ pub fn hairline_bar(percent: f32, fill: Hsla, p: &VeyraPalette, height: f32) -> 
         )
 }
 
-/// Refined 32-slot live telemetry sparkline with subtle vertical track guides and luminous live tip.
-pub fn sparkline(values: &[f32], max_value: f32, bar_color: Hsla, height: f32) -> Div {
-    const SLOTS: usize = 32;
+/// Fit the observed samples to the plot, keeping the newest sample at the right edge.
+pub fn sparkline(values: &[f32], max_value: f32, color: Hsla, height: f32) -> Div {
     let cap = max_value.max(1.0);
-    let mut row = h_flex()
-        .w_full()
-        .h(px(height))
-        .items_end()
-        .gap(px(2.5));
-
-    let visible = &values[values.len().saturating_sub(SLOTS)..];
-    let empty_prefix = SLOTS - visible.len();
-
-    let mut track_bg = bar_color;
-    track_bg.a = 0.045;
-
-    let mut idle_tip = bar_color;
-    idle_tip.a = 0.16;
-
-    for _ in 0..empty_prefix {
-        row = row.child(
-            div()
-                .flex_1()
-                .h_full()
-                .rounded(px(1.5))
-                .bg(track_bg)
-                .flex()
-                .items_end()
-                .child(div().w_full().h(px(2.0)).rounded(px(1.0)).bg(idle_tip)),
-        );
-    }
-
-    let last_idx = visible.len().saturating_sub(1);
-    for (idx, &v) in visible.iter().enumerate() {
-        let frac = (v / cap).clamp(0.10, 1.0);
-        let is_live = idx == last_idx;
-        let mut c = bar_color;
-        c.a = if is_live { 0.95 } else { 0.34 + 0.48 * frac };
-
-        row = row.child(
-            div()
-                .flex_1()
-                .h_full()
-                .rounded(px(1.5))
-                .bg(track_bg)
-                .flex()
-                .items_end()
-                .child(
-                    div()
-                        .w_full()
-                        .h(px((height * frac).max(3.5)))
-                        .rounded(px(1.5))
-                        .bg(c),
-                ),
-        );
-    }
-    row
+    let values = values.to_vec();
+    div().w_full().h(px(height)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if values.is_empty() || bounds.size.width <= px(10.) {
+                    return;
+                }
+                let bottom = bounds.bottom() - px(4.);
+                let right = bounds.right() - px(4.);
+                let step =
+                    (bounds.size.width - px(5.)) / values.len().saturating_sub(1).max(1) as f32;
+                let sample = |i: usize| {
+                    point(
+                        right - step * (values.len() - 1 - i) as f32,
+                        bottom - (bounds.size.height - px(8.)) * (values[i] / cap).clamp(0., 1.),
+                    )
+                };
+                let mut area = PathBuilder::fill();
+                let mut line = PathBuilder::stroke(px(1.75));
+                let first = sample(0);
+                area.move_to(point(first.x, bounds.bottom()));
+                area.line_to(first);
+                line.move_to(first);
+                for i in 1..values.len() {
+                    let a = sample(i - 1);
+                    let b = sample(i);
+                    let mid = (a.x + b.x) * 0.5;
+                    for path in [&mut area, &mut line] {
+                        path.cubic_bezier_to(b, point(mid, a.y), point(mid, b.y));
+                    }
+                }
+                area.line_to(point(right, bounds.bottom()));
+                area.close();
+                if values.len() > 1 {
+                    if let Ok(fill) = area.build() {
+                        window.paint_path(
+                            fill,
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(color.opacity(0.22), 0.),
+                                linear_color_stop(color.opacity(0.01), 1.),
+                            ),
+                        );
+                    }
+                    if let Ok(stroke) = line.build() {
+                        window.paint_path(stroke, color);
+                    }
+                }
+                let tip = sample(values.len() - 1);
+                let dot = Bounds::new(tip - point(px(2.75), px(2.75)), size(px(5.5), px(5.5)));
+                window.paint_quad(fill(dot, color).corner_radii(px(3.)));
+            },
+        )
+        .size_full(),
+    )
 }
 
 /// Quiet metadata key-value row for Inspector panes.
@@ -535,7 +556,8 @@ pub fn meta_row(
     p: &VeyraPalette,
 ) -> Div {
     let mut val = div()
-        .text_xs()
+        .text_size(rems(0.82))
+        .min_w_0()
         .text_color(p.text_primary)
         .truncate()
         .child(value.into());
@@ -547,10 +569,16 @@ pub fn meta_row(
         .justify_between()
         .items_center()
         .gap(px(12.0))
-        .py(px(7.0))
+        .py(px(8.0))
         .border_b_1()
         .border_color(p.hairline)
-        .child(div().text_xs().text_color(p.text_muted).child(label.into()))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(rems(0.82))
+                .text_color(p.text_secondary)
+                .child(label.into()),
+        )
         .child(val)
 }
 
@@ -565,18 +593,68 @@ pub fn empty_state(
         .py(px(64.0))
         .items_center()
         .justify_center()
+        .text_center()
         .gap(px(5.0))
         .child(
             div()
-                .text_sm()
+                .text_size(rems(1.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text_primary)
                 .child(title.into()),
         )
         .child(
             div()
-                .text_xs()
+                .text_size(rems(0.84))
+                .max_w(px(360.))
                 .text_color(p.text_muted)
                 .child(subtitle.into()),
         )
+}
+
+/// Renders a real resolved desktop/AppImage icon (PNG/SVG/WebP) at `size_px`, falling back
+/// gracefully to a calm obsidian monogram tile when no icon exists on disk.
+pub fn app_icon_view(
+    icon_path: Option<&Path>,
+    fallback_name: &str,
+    size_px: f32,
+    p: &VeyraPalette,
+) -> AnyElement {
+    let radius = if size_px >= 36.0 { 10.0 } else { 5.0 };
+    if let Some(path) = icon_path {
+        return img(path.to_path_buf())
+            .size(px(size_px))
+            .rounded(px(radius))
+            .object_fit(ObjectFit::Contain)
+            .flex_shrink_0()
+            .into_any_element();
+    }
+
+    let initial = fallback_name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "•".to_string());
+    let font_sz = (size_px * 0.48).clamp(10.0, 20.0);
+
+    let tint = match initial.as_bytes()[0] % 4 {
+        0 => p.accent,
+        1 => p.info,
+        2 => p.warning,
+        _ => p.text_secondary,
+    };
+    div()
+        .size(px(size_px))
+        .rounded(px(radius))
+        .bg(tint.opacity(0.13))
+        .border_1()
+        .border_color(tint.opacity(0.18))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .text_size(px(font_sz))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tint)
+        .child(initial)
+        .into_any_element()
 }

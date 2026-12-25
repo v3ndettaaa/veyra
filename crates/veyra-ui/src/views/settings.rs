@@ -10,15 +10,13 @@ use gpui_kit::*;
 use veyra_core::{AccentPreset, ThemePreference, UiDensity, VeyraConfig};
 use veyra_theme::accent_swatch_color;
 
-/// Iconic 2-column Lycoris Settings workspace:
-/// Left secondary navigation rail with subtle accent-wash active pill +
-/// Right centered open architectural canvas with hairline-separated setting rows.
 pub fn render_settings(
     shell: &VeyraShell,
     window: &Window,
     cx: &mut Context<VeyraShell>,
 ) -> impl IntoElement {
     let p = &shell.palette;
+    let narrow = window.viewport_size().width < px(1080.);
 
     let content: AnyElement = match shell.settings_tab {
         SettingsTab::General => render_general_tab(shell, cx).into_any_element(),
@@ -34,7 +32,7 @@ pub fn render_settings(
         // Left secondary sub-navigation column (exact Lycoris proportions)
         .child(
             v_flex()
-                .w(px(196.0))
+                .w(px(if narrow { 150. } else { 196. }))
                 .h_full()
                 .flex_shrink_0()
                 .bg(p.bg_secondary)
@@ -47,7 +45,7 @@ pub fn render_settings(
                     div()
                         .id(SharedString::from(format!("set-tab-{}", tab.label())))
                         .w_full()
-                        .h(px(30.0))
+                        .h(px(32.0))
                         .px(px(10.0))
                         .rounded(px(6.0))
                         .bg(if active {
@@ -66,7 +64,7 @@ pub fn render_settings(
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .text_size(px(13.0))
+                        .text_sm()
                         .font_weight(if active {
                             FontWeight::MEDIUM
                         } else {
@@ -84,31 +82,23 @@ pub fn render_settings(
                         .child(tab.label())
                 })),
         )
-        // Right airy centered open content canvas
         .child(
             div()
-                .id("settings-content-scroll")
+                .id(shell.settings_tab.label())
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(p.bg_canvas)
                 .overflow_y_scroll()
-                .px(px(40.0))
-                .py(px(32.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(div().w_full().max_w(px(700.0)).child(content)),
-                ),
+                .px(px(if narrow { 22. } else { 40. }))
+                .py(px(28.0))
+                .child(div().w_full().max_w(px(720.0)).child(content)),
         )
 }
 
 fn page_title(title: &'static str, p: &veyra_theme::VeyraPalette) -> Div {
     div()
-        .pb(px(22.0))
-        .text_size(px(20.0))
+        .text_size(px(23.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.text_primary)
         .child(title)
@@ -117,9 +107,7 @@ fn page_title(title: &'static str, p: &veyra_theme::VeyraPalette) -> Div {
 fn render_general_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
     let p = &shell.palette;
     let cfg = &shell.config;
-    let cfg_dir = VeyraConfig::config_path()
-        .parent()
-        .map(|d| d.to_path_buf());
+    let cfg_dir = VeyraConfig::config_path().parent().map(|d| d.to_path_buf());
 
     v_flex()
         .w_full()
@@ -131,21 +119,21 @@ fn render_general_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                 .child(section_heading("Behavior", p))
                 .child(setting_row(
                     "Check for updates on launch",
-                    "Automatically polls active package sources in the background",
-                    veyra_toggle("gen-autochk", cfg.general.auto_check_updates, p).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    "Check enabled package sources in the background.",
+                    veyra_toggle("gen-autochk", cfg.general.auto_check_updates, p)
+                        .aria_label("Check for updates on launch")
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.config.general.auto_check_updates =
                                 !this.config.general.auto_check_updates;
                             let _ = this.config.save();
                             this.status_message = "Changes apply immediately".into();
                             cx.notify();
-                        }),
-                    ),
+                        })),
                     p,
                 ))
                 .child(setting_row(
                     "Telemetry refresh rate",
-                    "Sampling cadence for live CPU, memory, and network graphs",
+                    "How often to refresh CPU, memory and network charts.",
                     segmented_track(p).children(
                         [(1000u64, "1s"), (1500, "1.5s"), (3000, "3s")]
                             .into_iter()
@@ -156,12 +144,14 @@ fn render_general_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                                     cfg.general.refresh_interval_ms == ms,
                                     p,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.config.general.refresh_interval_ms = ms;
-                                    let _ = this.config.save();
-                                    this.status_message = "Takes effect on next launch".into();
-                                    cx.notify();
-                                }))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.config.general.refresh_interval_ms = ms;
+                                        let _ = this.config.save();
+                                        this.status_message = "Takes effect on next launch".into();
+                                        cx.notify();
+                                    },
+                                ))
                             }),
                     ),
                     p,
@@ -186,6 +176,114 @@ fn render_general_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
         )
 }
 
+fn theme_preview(
+    pref: ThemePreference,
+    selected: bool,
+    p: &veyra_theme::VeyraPalette,
+) -> Stateful<Div> {
+    let dark = pref != ThemePreference::Light;
+    let light = pref != ThemePreference::Dark;
+    let rail = if dark { rgb(0x282A2B) } else { rgb(0xE2E5E6) };
+    let page = if light { rgb(0xF9FAFA) } else { rgb(0x131516) };
+    let ink: Hsla = if light { rgb(0x26282A) } else { rgb(0xF4F5F5) }.into();
+    let nav_ink: Hsla = if dark { rgb(0xF4F5F5) } else { rgb(0x26282A) }.into();
+    let bar = |width: f32, color| div().w(relative(width)).h(px(4.)).rounded_full().bg(color);
+
+    v_flex()
+        .id(pref.label())
+        .role(Role::RadioButton)
+        .aria_label(pref.label())
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .flex_1()
+        .min_w_0()
+        .gap(px(7.))
+        .cursor_pointer()
+        .text_color(if selected {
+            p.text_primary
+        } else {
+            p.text_secondary
+        })
+        .hover(|s| s.text_color(p.text_primary))
+        .child(
+            div()
+                .w_full()
+                .p(px(3.))
+                .rounded(px(10.))
+                .border_2()
+                .border_color(if selected { p.accent } else { p.hairline })
+                .hover(|s| {
+                    s.border_color(if selected {
+                        p.accent
+                    } else {
+                        p.border_control_hover
+                    })
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(px(84.))
+                        .rounded(px(5.))
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .w(relative(0.32))
+                                .h_full()
+                                .bg(rail)
+                                .p(px(8.))
+                                .gap(px(8.))
+                                .child(bar(0.55, nav_ink.opacity(0.55)))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(10.))
+                                        .rounded(px(2.))
+                                        .bg(p.accent.opacity(0.6)),
+                                )
+                                .child(bar(0.85, nav_ink.opacity(0.24)))
+                                .child(bar(0.65, nav_ink.opacity(0.24))),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .h_full()
+                                .bg(page)
+                                .p(px(12.))
+                                .gap(px(8.))
+                                .child(bar(0.55, ink.opacity(0.74)))
+                                .child(bar(0.95, ink.opacity(0.17)))
+                                .child(bar(0.7, ink.opacity(0.17)))
+                                .child(
+                                    div()
+                                        .mt(px(5.))
+                                        .w(relative(0.4))
+                                        .h(px(10.))
+                                        .rounded(px(3.))
+                                        .bg(p.accent),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .justify_center()
+                .items_center()
+                .gap(px(5.))
+                .text_size(rems(0.82))
+                .when(selected, |row| {
+                    row.child(
+                        Icon::new(IconName::Check)
+                            .size(px(14.))
+                            .text_color(p.accent),
+                    )
+                })
+                .child(pref.label()),
+        )
+}
+
 fn render_appearance_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
     let p = &shell.palette;
     let cfg = &shell.config.appearance;
@@ -197,31 +295,24 @@ fn render_appearance_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> im
         .child(
             v_flex()
                 .w_full()
-                .child(section_heading("Theme", p))
-                .child(setting_row(
-                    "Color scheme",
-                    "Obsidian Dark is crafted for calm contrast; Paper Light adapts cleanly for bright rooms",
-                    segmented_track(p).children(ThemePreference::ALL.into_iter().map(|pref| {
-                        let lbl = match pref {
-                            ThemePreference::Dark => "Dark",
-                            ThemePreference::Light => "Light",
-                            ThemePreference::System => "System",
-                        };
-                        segment_item(
-                            SharedString::from(format!("thm-{lbl}")),
-                            lbl,
-                            cfg.theme == pref,
-                            p,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_theme_preference(pref, window, cx);
-                        }))
-                    })),
-                    p,
-                ))
+                .child(section_heading("Color scheme", p))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(14.))
+                        .pt(px(8.))
+                        .pb(px(14.))
+                        .children(ThemePreference::ALL.into_iter().map(|pref| {
+                            theme_preview(pref, cfg.theme == pref, p).on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.set_theme_preference(pref, window, cx);
+                                },
+                            ))
+                        })),
+                )
                 .child(setting_row(
                     "Accent color",
-                    "Used subtly for active controls, toggles, and focus highlights",
+                    "Highlights selections and controls.",
                     h_flex()
                         .gap(px(10.0))
                         .items_center()
@@ -237,6 +328,17 @@ fn render_appearance_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> im
                                 let swatch = accent_swatch_color(acc);
                                 div()
                                     .id(SharedString::from(format!("acc-{}", acc.label())))
+                                    .role(Role::RadioButton)
+                                    .aria_label(acc.label())
+                                    .aria_toggled(if selected {
+                                        Toggled::True
+                                    } else {
+                                        Toggled::False
+                                    })
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(acc.label())
+                                            .build(window, cx)
+                                    })
                                     .size(px(22.0))
                                     .rounded_full()
                                     .border_2()
@@ -260,7 +362,7 @@ fn render_appearance_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> im
                 ))
                 .child(setting_row(
                     "Density",
-                    "Adjusts row height and breathing room across lists",
+                    "Spacing between items in lists.",
                     segmented_track(p).children(UiDensity::ALL.into_iter().map(|dens| {
                         segment_item(
                             SharedString::from(format!("dens-{}", dens.label())),
@@ -280,22 +382,22 @@ fn render_appearance_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> im
                 .w_full()
                 .child(section_heading("Window surface", p))
                 .child(setting_row(
-                    "Translucent obsidian glass",
-                    "Allows Wayland / Hyprland blur to shine gently through the canvas",
-                    veyra_toggle("app-translucent", cfg.translucent, p).on_click(cx.listener(
-                        |this, _, window, cx| {
+                    "Translucent background",
+                    "Show the desktop through dark surfaces. Blur depends on your compositor.",
+                    veyra_toggle("app-translucent", cfg.translucent, p)
+                        .aria_label("Translucent background")
+                        .on_click(cx.listener(|this, _, window, cx| {
                             let next = !this.config.appearance.translucent;
                             this.set_translucent(next, window, cx);
-                        },
-                    )),
+                        })),
                     p,
                 ))
                 .when(cfg.translucent, |el| {
                     el.child(setting_row(
                         "Surface opacity",
-                        "Controls how much ambient background shows through the window",
-                        segmented_track(p).children([0.78f32, 0.84, 0.87, 0.93, 1.0].into_iter().map(
-                            |op| {
+                        "Higher values hide more of the desktop.",
+                        segmented_track(p).children(
+                            [0.78f32, 0.84, 0.87, 0.93, 1.0].into_iter().map(|op| {
                                 let pct = (op * 100.0).round() as u32;
                                 segment_item(
                                     SharedString::from(format!("op-{pct}")),
@@ -303,11 +405,13 @@ fn render_appearance_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> im
                                     (cfg.opacity - op).abs() < 0.025,
                                     p,
                                 )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.set_opacity(op, window, cx);
-                                }))
-                            },
-                        )),
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.set_opacity(op, window, cx);
+                                    },
+                                ))
+                            }),
+                        ),
                         p,
                     ))
                 }),
@@ -409,9 +513,11 @@ fn render_typography_tab(
                                 (cfg.font_size - sz).abs() < 0.25,
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_font_size(sz, window, cx);
-                            }))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.set_font_size(sz, window, cx);
+                                },
+                            ))
                         },
                     )),
                     p,
@@ -481,7 +587,9 @@ fn render_typography_tab(
                                                 .child(
                                                     div()
                                                         .text_size(px(13.0))
-                                                        .font_family(SharedString::from(fam.clone()))
+                                                        .font_family(SharedString::from(
+                                                            fam.clone(),
+                                                        ))
                                                         .text_color(if active {
                                                             p.text_primary
                                                         } else {
@@ -543,7 +651,9 @@ fn render_typography_tab(
                                                 .child(
                                                     div()
                                                         .text_xs()
-                                                        .font_family(SharedString::from(fam.clone()))
+                                                        .font_family(SharedString::from(
+                                                            fam.clone(),
+                                                        ))
                                                         .text_color(if active {
                                                             p.text_primary
                                                         } else {
@@ -594,7 +704,7 @@ fn render_appimages_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                 .child(setting_row(
                     "Prefer zsync binary delta updates",
                     "Downloads only changed byte blocks via HTTP Range requests instead of full AppImages",
-                    veyra_toggle("ai-pref-delta", cfg.prefer_delta_updates, p).on_click(
+                    veyra_toggle("ai-pref-delta", cfg.prefer_delta_updates, p).aria_label("Prefer delta updates").on_click(
                         cx.listener(|this, _, _, cx| {
                             this.config.appimages.prefer_delta_updates =
                                 !this.config.appimages.prefer_delta_updates;
@@ -607,7 +717,7 @@ fn render_appimages_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                 .child(setting_row(
                     "Keep rollback backup",
                     "Retains the previous AppImage binary so you can revert after an update",
-                    veyra_toggle("ai-pref-bak", cfg.keep_rollback_backup, p).on_click(cx.listener(
+                    veyra_toggle("ai-pref-bak", cfg.keep_rollback_backup, p).aria_label("Keep rollback backup").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.config.appimages.keep_rollback_backup =
                                 !this.config.appimages.keep_rollback_backup;
@@ -620,7 +730,7 @@ fn render_appimages_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                 .child(setting_row(
                     "Auto-extract icons & desktop entries",
                     "Safely reads SquashFS payloads with unsquashfs during integration",
-                    veyra_toggle("ai-pref-icons", cfg.auto_extract_icons, p).on_click(cx.listener(
+                    veyra_toggle("ai-pref-icons", cfg.auto_extract_icons, p).aria_label("Extract icons and desktop entries").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.config.appimages.auto_extract_icons =
                                 !this.config.appimages.auto_extract_icons;
@@ -662,23 +772,60 @@ fn render_about_tab(shell: &VeyraShell, _cx: &mut Context<VeyraShell>) -> impl I
                                 .text_color(p.text_primary)
                                 .child("Veyra 0.1.0"),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(p.text_muted)
-                                .child("GPU-accelerated Linux Control Center & AppImage Hub · Rust + GPUI"),
-                        ),
+                        .child(div().text_xs().text_color(p.text_muted).child(
+                            "GPU-accelerated Linux Control Center & AppImage Hub · Rust + GPUI",
+                        )),
                 ),
         )
         .child(
             v_flex()
                 .w_full()
                 .child(section_heading("Environment", p))
-                .child(meta_row("Distribution", shell.distro.pretty_name.clone(), false, &shell.resolved_mono_font, p))
-                .child(meta_row("Kernel", shell.distro.kernel.clone(), true, &shell.resolved_mono_font, p))
-                .child(meta_row("Desktop", format!("{} ({})", shell.distro.desktop, shell.distro.session.label()), false, &shell.resolved_mono_font, p))
-                .child(meta_row("Backends", shell.capabilities.active_package_backends().join(", "), false, &shell.resolved_mono_font, p))
-                .child(meta_row("UI font", shell.resolved_ui_font.clone(), false, &shell.resolved_mono_font, p))
-                .child(meta_row("Monospace font", shell.resolved_mono_font.clone(), true, &shell.resolved_mono_font, p)),
+                .child(meta_row(
+                    "Distribution",
+                    shell.distro.pretty_name.clone(),
+                    false,
+                    &shell.resolved_mono_font,
+                    p,
+                ))
+                .child(meta_row(
+                    "Kernel",
+                    shell.distro.kernel.clone(),
+                    true,
+                    &shell.resolved_mono_font,
+                    p,
+                ))
+                .child(meta_row(
+                    "Desktop",
+                    format!(
+                        "{} ({})",
+                        shell.distro.desktop,
+                        shell.distro.session.label()
+                    ),
+                    false,
+                    &shell.resolved_mono_font,
+                    p,
+                ))
+                .child(meta_row(
+                    "Backends",
+                    shell.capabilities.active_package_backends().join(", "),
+                    false,
+                    &shell.resolved_mono_font,
+                    p,
+                ))
+                .child(meta_row(
+                    "UI font",
+                    shell.resolved_ui_font.clone(),
+                    false,
+                    &shell.resolved_mono_font,
+                    p,
+                ))
+                .child(meta_row(
+                    "Monospace font",
+                    shell.resolved_mono_font.clone(),
+                    true,
+                    &shell.resolved_mono_font,
+                    p,
+                )),
         )
 }

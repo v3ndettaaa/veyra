@@ -1,0 +1,76 @@
+# Maintainer: v3ndettaaa <https://github.com/v3ndettaaa/veyra>
+pkgname=veyra-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="GPU-accelerated Linux Control Center and AppImage Hub with zsync delta updates (Rust + GPUI)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/v3ndettaaa/veyra"
+license=('GPL-3.0-or-later')
+depends=(
+  'fontconfig'
+  'wayland'
+  'libxkbcommon'
+  'libxcb'
+  'vulkan-icd-loader'
+  'openssl'
+  'hicolor-icon-theme'
+)
+makedepends=(
+  'cargo'
+  'git'
+  'pkgconf'
+  'lld'
+)
+optdepends=(
+  'squashfs-tools: safe AppImage icon and desktop metadata extraction via unsquashfs'
+  'pacman-contrib: official repository update checking via checkupdates'
+  'flatpak: Flatpak application management and sandbox permission inspection'
+  'networkmanager: Wi-Fi and network interface control'
+  'bluez-utils: Bluetooth adapter and device management'
+  'wireplumber: PipeWire audio volume and output device routing'
+  'brightnessctl: laptop display backlight slider control'
+  'power-profiles-daemon: power profile switching'
+  'polkit: graphical privilege elevation (pkexec) for system upgrades and cleanup'
+)
+provides=('veyra')
+conflicts=('veyra')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "${srcdir}/veyra"
+  printf "0.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "${srcdir}/veyra"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/veyra"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin veyra
+}
+
+check() {
+  cd "${srcdir}/veyra"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/veyra"
+  install -Dm755 "target/release/veyra" "${pkgdir}/usr/bin/veyra"
+  install -Dm644 "assets/dev.veyra.ControlCenter.desktop" \
+    "${pkgdir}/usr/share/applications/dev.veyra.ControlCenter.desktop"
+  install -Dm644 "assets/icons/veyra.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/dev.veyra.ControlCenter.svg"
+  install -Dm644 "README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  if [ -f LICENSE ]; then
+    install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

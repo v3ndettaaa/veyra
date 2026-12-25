@@ -29,20 +29,20 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(px(23.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_primary)
                                 .child("Connectivity"),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(rems(0.82))
                                 .text_color(p.text_muted)
-                                .child("NetworkManager interfaces, Wi-Fi networks, open sockets, and BlueZ devices"),
+                                .child("Network interfaces, Wi-Fi, open ports and Bluetooth devices"),
                         ),
                 )
                 .child(
-                    veyra_icon_btn("net-refresh", IconName::RefreshCw, false, p).on_click(
+                    veyra_icon_btn("net-refresh", IconName::RefreshCw, "Refresh connections", false, p).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.reload_connectivity(cx);
                         }),
@@ -76,7 +76,7 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                                 .text_sm()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(p.text_primary)
-                                                .child("Wi-Fi radio"),
+                                                .child("Wi-Fi"),
                                         )
                                         .child(
                                             div()
@@ -94,6 +94,7 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                 )
                                 .child(
                                     veyra_toggle("net-wifi-sw", shell.network.wifi_enabled, p)
+                                        .aria_label("Wi-Fi")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_wifi(cx);
                                         })),
@@ -296,7 +297,7 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                 // Right: Bluetooth
                 .child(
                     v_flex()
-                        .w(px(296.0))
+                        .w(relative(0.35))
                         .flex_shrink_0()
                         .gap(px(14.0))
                         .child(
@@ -332,6 +333,7 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                 )
                                 .child(
                                     veyra_toggle("bt-power-sw", shell.bluetooth.powered, p)
+                                        .aria_label("Bluetooth")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_bluetooth(cx);
                                         })),
@@ -358,9 +360,12 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                         .border_color(p.hairline)
                                         .hover(|s| s.bg(p.bg_hover))
                                         .justify_between()
+                                        .gap(px(8.))
                                         .items_center()
                                         .child(
                                             v_flex()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .gap(px(2.0))
                                                 .child(
                                                     h_flex()
@@ -376,6 +381,7 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                                                 .text_xs()
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(p.text_primary)
+                                                                .truncate()
                                                                 .child(dev.name.clone()),
                                                         )
                                                         .when_some(dev.battery_percent, |el, bat| {
@@ -391,6 +397,7 @@ pub fn render_connectivity(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                                         .text_xs()
                                                         .font_family(mono.clone())
                                                         .text_color(p.text_muted)
+                                                        .truncate()
                                                         .child(dev.mac.clone()),
                                                 ),
                                         )

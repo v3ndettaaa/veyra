@@ -1,4 +1,5 @@
 use crate::shell::VeyraShell;
+use crate::state::{ConfirmAction, ConfirmDialog};
 use crate::widgets::{
     BtnTone, hairline_bar, section_heading, status_dot, tag, veyra_btn, veyra_btn_sm,
 };
@@ -35,17 +36,17 @@ pub fn render_storage(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(px(23.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_primary)
                                 .child("Storage & Clean"),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(rems(0.82))
                                 .text_color(p.text_muted)
                                 .child(format!(
-                                    "Mounted filesystems and safe cache cleanup ({} reclaimable)",
+                                    "Up to {} can be freed by cleaning up files.",
                                     format_bytes(total_reclaimable)
                                 )),
                         ),
@@ -187,7 +188,31 @@ pub fn render_storage(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                                         p,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_cleanup(t_clone.clone(), cx);
+                                        let size_note = if t_clone.reclaimable_bytes > 0 {
+                                            Some(format!(
+                                                "Frees approximately {}{}",
+                                                format_bytes(t_clone.reclaimable_bytes),
+                                                if t_clone.requires_privilege {
+                                                    " · requires Polkit authorization"
+                                                } else {
+                                                    ""
+                                                }
+                                            ))
+                                        } else if t_clone.requires_privilege {
+                                            Some("Requires Polkit authorization".into())
+                                        } else {
+                                            None
+                                        };
+                                        this.request_confirm(
+                                            ConfirmDialog {
+                                                title: format!("Clear {}?", t_clone.title),
+                                                message: t_clone.description.clone(),
+                                                detail: size_note,
+                                                confirm_label: "Clear now".into(),
+                                                action: ConfirmAction::RunCleanup(t_clone.clone()),
+                                            },
+                                            cx,
+                                        );
                                     })),
                                 ),
                         ),
@@ -244,8 +269,26 @@ pub fn render_storage(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                         )
                         .child(
                             veyra_btn_sm("clean-orphans", "Remove", None, BtnTone::Subtle, p)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remove_arch_orphans(cx);
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let preview = this
+                                        .arch_orphans
+                                        .iter()
+                                        .take(10)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    this.request_confirm(
+                                        ConfirmDialog {
+                                            title: format!(
+                                                "Remove {count} orphaned Arch package(s)?"
+                                            ),
+                                            message: "Runs pacman -Rns on packages no longer required by any installed software.".into(),
+                                            detail: Some(preview),
+                                            confirm_label: "Remove orphans".into(),
+                                            action: ConfirmAction::RemoveArchOrphans,
+                                        },
+                                        cx,
+                                    );
                                 })),
                         ),
                 );

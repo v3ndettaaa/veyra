@@ -3,33 +3,34 @@ use crate::model::{
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
-use veyra_core::{SystemCapabilities, run_capture};
+use std::path::{Path, PathBuf};
+use veyra_core::{IconResolver, SystemCapabilities, run_capture};
 
 /// Collects installed apps and packages across all detected package managers on the host.
 pub fn load_package_inventory(caps: &SystemCapabilities) -> PackageInventory {
     let mut all = Vec::new();
     let gui_desktop_map = scan_system_gui_desktop_names();
+    let icons = IconResolver::build();
 
     if caps.pacman {
-        all.extend(load_pacman_packages(&gui_desktop_map));
+        all.extend(load_pacman_packages(&gui_desktop_map, &icons));
     } else if caps.dpkg {
-        all.extend(load_dpkg_packages(&gui_desktop_map));
+        all.extend(load_dpkg_packages(&gui_desktop_map, &icons));
     } else if caps.rpm {
         let source = if caps.zypper {
             PackageSource::Zypper
         } else {
             PackageSource::Dnf
         };
-        all.extend(load_rpm_packages(source, &gui_desktop_map));
+        all.extend(load_rpm_packages(source, &gui_desktop_map, &icons));
     }
 
     if caps.flatpak {
-        all.extend(load_flatpak_packages());
+        all.extend(load_flatpak_packages(&icons));
     }
 
     if caps.snap {
-        all.extend(load_snap_packages());
+        all.extend(load_snap_packages(&icons));
     }
 
     PackageInventory::from_packages(all)
@@ -222,6 +223,7 @@ pub fn build_remove_action(pkg: &InstalledPackage) -> Option<UpgradeAction> {
 pub struct DesktopHint {
     pub display_name: String,
     pub exec: String,
+    pub icon: Option<String>,
 }
 
 fn scan_system_gui_desktop_names() -> HashMap<String, DesktopHint> {
@@ -248,6 +250,7 @@ fn scan_system_gui_desktop_names() -> HashMap<String, DesktopHint> {
                     map.entry(key).or_insert_with(|| DesktopHint {
                         display_name: hint.display_name.clone(),
                         exec: hint.exec.clone(),
+                        icon: hint.icon.clone(),
                     });
                 }
             }
@@ -261,6 +264,7 @@ fn parse_light_desktop(path: &Path) -> Option<(Vec<String>, DesktopHint)> {
     let mut in_main = false;
     let mut name = String::new();
     let mut exec = String::new();
+    let mut icon = None;
     let mut no_display = false;
 
     for raw in text.lines() {
@@ -276,6 +280,12 @@ fn parse_light_desktop(path: &Path) -> Option<(Vec<String>, DesktopHint)> {
             match k.trim() {
                 "Name" if name.is_empty() => name = v.trim().to_string(),
                 "Exec" if exec.is_empty() => exec = v.trim().to_string(),
+                "Icon" if icon.is_none() => {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        icon = Some(val.to_string());
+                    }
+                }
                 "NoDisplay" if v.trim().eq_ignore_ascii_case("true") => no_display = true,
                 _ => {}
             }
@@ -299,10 +309,13 @@ fn parse_light_desktop(path: &Path) -> Option<(Vec<String>, DesktopHint)> {
     }
     keys.push(name.to_lowercase());
 
-    Some((keys, DesktopHint { display_name: name, exec }))
+    Some((keys, DesktopHint { display_name: name, exec, icon }))
 }
 
-fn load_pacman_packages(gui_map: &HashMap<String, DesktopHint>) -> Vec<InstalledPackage> {
+fn load_pacman_packages(
+    gui_map: &HashMap<String, DesktopHint>,
+    icons: &IconResolver,
+) -> Vec<InstalledPackage> {
     let foreign: HashSet<String> = run_capture("pacman", &["-Qmq"])
         .ok()
         .map(|o| {
@@ -321,7 +334,27 @@ fn load_pacman_packages(gui_map: &HashMap<String, DesktopHint>) -> Vec<Installed
         return Vec::new();
     }
 
-    parse_pacman_qi(&out.stdout, &foreign, gui_map)
+    let mut pkgs = parse_pacman_qi(&out.stdout, &foreign, gui_map);
+    for pkg in &mut pkgs {
+        let key_lower = pkg.name.to_lowercase();
+        let base_key = key_lower
+            .trim_end_matches("-bin")
+            .trim_end_matches("-git");
+        let hint_icon = gui_map
+            .get(&key_lower)
+            .or_else(|| gui_map.get(base_key))
+            .and_then(|h| h.icon.as_deref());
+        pkg.icon_path = hint_icon
+            .and_then(|spec| icons.resolve(spec))
+            .or_else(|| {
+                if pkg.is_gui_app {
+                    icons.resolve(base_key)
+                } else {
+                    None
+                }
+            });
+    }
+    pkgs
 }
 
 pub fn parse_pacman_qi(
@@ -396,13 +429,14 @@ pub fn parse_pacman_qi(
             install_date,
             homepage: url,
             exec_cmd: hint.map(|h| h.exec.clone()),
+            icon_path: None,
         });
     }
 
     pkgs
 }
 
-fn load_flatpak_packages() -> Vec<InstalledPackage> {
+fn load_flatpak_packages(icons: &IconResolver) -> Vec<InstalledPackage> {
     let Ok(out) = run_capture(
         "flatpak",
         &[
@@ -416,7 +450,13 @@ fn load_flatpak_packages() -> Vec<InstalledPackage> {
     if !out.success() {
         return Vec::new();
     }
-    parse_flatpak_list(&out.stdout)
+    let mut pkgs = parse_flatpak_list(&out.stdout);
+    for pkg in &mut pkgs {
+        pkg.icon_path = icons
+            .resolve(&pkg.name)
+            .or_else(|| icons.resolve(&pkg.display_name));
+    }
+    pkgs
 }
 
 pub fn parse_flatpak_list(stdout: &str) -> Vec<InstalledPackage> {
@@ -461,12 +501,13 @@ pub fn parse_flatpak_list(stdout: &str) -> Vec<InstalledPackage> {
             is_gui_app: true,
             install_date: None,
             homepage: None,
+            icon_path: None,
         });
     }
     pkgs
 }
 
-fn load_snap_packages() -> Vec<InstalledPackage> {
+fn load_snap_packages(icons: &IconResolver) -> Vec<InstalledPackage> {
     let Ok(out) = run_capture("snap", &["list"]) else {
         return Vec::new();
     };
@@ -488,6 +529,12 @@ fn load_snap_packages() -> Vec<InstalledPackage> {
         ) || name.starts_with("gnome-")
             || name.starts_with("gtk-common");
 
+        let icon_path = if !is_base {
+            resolve_snap_icon(&name).or_else(|| icons.resolve(&name))
+        } else {
+            None
+        };
+
         pkgs.push(InstalledPackage {
             id: format!("snap:{name}"),
             display_name: name.clone(),
@@ -502,12 +549,27 @@ fn load_snap_packages() -> Vec<InstalledPackage> {
             is_gui_app: !is_base,
             install_date: None,
             homepage: None,
+            icon_path,
         });
     }
     pkgs
 }
 
-fn load_dpkg_packages(gui_map: &HashMap<String, DesktopHint>) -> Vec<InstalledPackage> {
+fn resolve_snap_icon(snap_name: &str) -> Option<PathBuf> {
+    let gui_dir = PathBuf::from("/snap").join(snap_name).join("current/meta/gui");
+    for ext in ["png", "svg"] {
+        let p = gui_dir.join(format!("icon.{ext}"));
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn load_dpkg_packages(
+    gui_map: &HashMap<String, DesktopHint>,
+    icons: &IconResolver,
+) -> Vec<InstalledPackage> {
     let Ok(out) = run_capture(
         "dpkg-query",
         &[
@@ -531,6 +593,9 @@ fn load_dpkg_packages(gui_map: &HashMap<String, DesktopHint>) -> Vec<InstalledPa
         let size_bytes = cols[2].trim().parse::<u64>().unwrap_or(0) * 1024;
         let description = cols[3].trim().to_string();
         let hint = gui_map.get(&name.to_lowercase());
+        let icon_path = hint
+            .and_then(|h| h.icon.as_deref())
+            .and_then(|spec| icons.resolve(spec));
         pkgs.push(InstalledPackage {
             id: format!("apt:{name}"),
             display_name: hint
@@ -547,6 +612,7 @@ fn load_dpkg_packages(gui_map: &HashMap<String, DesktopHint>) -> Vec<InstalledPa
             install_date: None,
             homepage: None,
             exec_cmd: hint.map(|h| h.exec.clone()),
+            icon_path,
         });
     }
     pkgs
@@ -555,6 +621,7 @@ fn load_dpkg_packages(gui_map: &HashMap<String, DesktopHint>) -> Vec<InstalledPa
 fn load_rpm_packages(
     source: PackageSource,
     gui_map: &HashMap<String, DesktopHint>,
+    icons: &IconResolver,
 ) -> Vec<InstalledPackage> {
     let Ok(out) = run_capture(
         "rpm",
@@ -580,6 +647,9 @@ fn load_rpm_packages(
         let size_bytes = cols[2].trim().parse::<u64>().unwrap_or(0);
         let description = cols[3].trim().to_string();
         let hint = gui_map.get(&name.to_lowercase());
+        let icon_path = hint
+            .and_then(|h| h.icon.as_deref())
+            .and_then(|spec| icons.resolve(spec));
         pkgs.push(InstalledPackage {
             id: format!("rpm:{name}"),
             display_name: hint
@@ -596,6 +666,7 @@ fn load_rpm_packages(
             install_date: None,
             homepage: None,
             exec_cmd: hint.map(|h| h.exec.clone()),
+            icon_path,
         });
     }
     pkgs

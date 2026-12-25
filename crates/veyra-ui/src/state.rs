@@ -1,8 +1,9 @@
 use gpui_kit::actions;
 use gpui_kit::component::IconName;
 use std::collections::VecDeque;
-use veyra_packages::PackageSource;
-use veyra_system::ServiceScope;
+use veyra_appimage::AppImageItem;
+use veyra_packages::{PackageSource, UpgradeAction};
+use veyra_system::{CleanupTarget, ServiceScope};
 
 actions!(
     veyra,
@@ -234,6 +235,25 @@ pub struct PaletteCommand {
     pub shortcut: Option<(&'static str, &'static str)>,
     pub icon: IconName,
     pub action: CommandAction,
+}
+
+#[derive(Clone)]
+pub enum ConfirmAction {
+    UninstallAppImage(Box<AppImageItem>),
+    CleanDuplicateAppImages,
+    UninstallPackage(UpgradeAction),
+    RunCleanup(CleanupTarget),
+    RemoveArchOrphans,
+    KillProcess { pid: u32, name: String },
+}
+
+#[derive(Clone)]
+pub struct ConfirmDialog {
+    pub title: String,
+    pub message: String,
+    pub detail: Option<String>,
+    pub confirm_label: String,
+    pub action: ConfirmAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

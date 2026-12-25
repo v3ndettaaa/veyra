@@ -14,6 +14,7 @@ pub fn render_services(
     cx: &mut Context<VeyraShell>,
 ) -> impl IntoElement {
     let p = &shell.palette;
+    let (list_width, inset) = crate::widgets::split_widths(window);
     let mono = SharedString::from(shell.resolved_mono_font.clone());
     let query = shell.service_search.read(cx).value().to_lowercase();
 
@@ -30,22 +31,25 @@ pub fn render_services(
                 .w_full()
                 .gap(px(6.0))
                 .items_center()
+                .child(div().flex_1().min_w_0().child(veyra_input(
+                    "svc-search-box",
+                    &shell.service_search,
+                    Some(IconName::Search),
+                    window,
+                    cx,
+                    p,
+                )))
                 .child(
-                    div().flex_1().min_w_0().child(veyra_input(
-                        "svc-search-box",
-                        &shell.service_search,
-                        Some(IconName::Search),
-                        window,
-                        cx,
+                    veyra_icon_btn(
+                        "svc-reload",
+                        IconName::RefreshCw,
+                        "Refresh services",
+                        false,
                         p,
-                    )),
-                )
-                .child(
-                    veyra_icon_btn("svc-reload", IconName::RefreshCw, false, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.reload_services(cx);
-                        }),
-                    ),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload_services(cx);
+                    })),
                 ),
         )
         .child(
@@ -177,6 +181,7 @@ pub fn render_services(
                                                     enabled,
                                                     p,
                                                 )
+                                                .aria_label(entry.name.clone())
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.toggle_autostart_entry(e_clone.clone(), !enabled, cx);
                                                 })),
@@ -230,7 +235,7 @@ pub fn render_services(
         // LEFT UNIT LIST PANE (Lycoris 3-column proportion)
         .child(
             v_flex()
-                .w(px(360.0))
+                .w(px(list_width))
                 .h_full()
                 .flex_shrink_0()
                 .overflow_hidden()
@@ -262,7 +267,11 @@ pub fn render_services(
                                     .px(px(8.0))
                                     .py(px(3.0))
                                     .rounded(px(5.0))
-                                    .bg(if active { p.bg_selected } else { hsla(0., 0., 0., 0.) })
+                                    .bg(if active {
+                                        p.bg_selected
+                                    } else {
+                                        hsla(0., 0., 0., 0.)
+                                    })
                                     .text_xs()
                                     .text_color(if active { p.text_primary } else { p.text_muted })
                                     .cursor_pointer()
@@ -303,7 +312,7 @@ pub fn render_services(
                                         .id(SharedString::from(format!("unit-{}", unit.name)))
                                         .w_full()
                                         .px(px(10.0))
-                                        .py(px(7.0))
+                                        .py(px(shell.config.appearance.density.row_padding_y()))
                                         .rounded(px(6.0))
                                         .bg(if is_sel {
                                             p.accent_wash
@@ -341,7 +350,9 @@ pub fn render_services(
                                                                 .child(
                                                                     div()
                                                                         .text_xs()
-                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
                                                                         .font_family(mono.clone())
                                                                         .text_color(p.text_primary)
                                                                         .truncate()
@@ -352,7 +363,10 @@ pub fn render_services(
                                                                         .text_xs()
                                                                         .text_color(p.text_muted)
                                                                         .truncate()
-                                                                        .child(unit.description.clone()),
+                                                                        .child(
+                                                                            unit.description
+                                                                                .clone(),
+                                                                        ),
                                                                 ),
                                                         ),
                                                 )
@@ -379,14 +393,9 @@ pub fn render_services(
                 .h_full()
                 .bg(p.bg_canvas)
                 .overflow_y_scroll()
-                .px(px(36.0))
+                .px(px(inset))
                 .py(px(28.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(if let Some(unit) = selected {
+                .child(div().w_full().flex().child(if let Some(unit) = selected {
                     let u_start = unit.name.clone();
                     let u_stop = unit.name.clone();
                     let u_restart = unit.name.clone();
@@ -418,9 +427,9 @@ pub fn render_services(
                                 .border_color(p.hairline)
                                 .child(
                                     div()
-                                        .text_size(px(15.0))
+                                        .text_size(px(18.0))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .font_family(mono.clone())
+                                        .truncate()
                                         .text_color(p.text_primary)
                                         .child(unit.name.clone()),
                                 )
@@ -443,9 +452,13 @@ pub fn render_services(
                                                 BtnTone::Accent,
                                                 p,
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.run_systemd_action(&u_start, scope, "start", cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.run_systemd_action(
+                                                        &u_start, scope, "start", cx,
+                                                    );
+                                                }),
+                                            ),
                                         )
                                         .child(
                                             veyra_btn(
@@ -455,9 +468,13 @@ pub fn render_services(
                                                 BtnTone::Subtle,
                                                 p,
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.run_systemd_action(&u_stop, scope, "stop", cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.run_systemd_action(
+                                                        &u_stop, scope, "stop", cx,
+                                                    );
+                                                }),
+                                            ),
                                         )
                                         .child(
                                             veyra_btn(
@@ -467,9 +484,13 @@ pub fn render_services(
                                                 BtnTone::Subtle,
                                                 p,
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.run_systemd_action(&u_restart, scope, "restart", cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.run_systemd_action(
+                                                        &u_restart, scope, "restart", cx,
+                                                    );
+                                                }),
+                                            ),
                                         )
                                         .child(
                                             veyra_btn(
@@ -479,10 +500,15 @@ pub fn render_services(
                                                 BtnTone::Subtle,
                                                 p,
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let act = if enabled { "disable" } else { "enable" };
-                                                this.run_systemd_action(&u_toggle, scope, act, cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let act =
+                                                        if enabled { "disable" } else { "enable" };
+                                                    this.run_systemd_action(
+                                                        &u_toggle, scope, act, cx,
+                                                    );
+                                                }),
+                                            ),
                                         ),
                                 ),
                         )
@@ -510,8 +536,7 @@ pub fn render_services(
                         p,
                     )
                     .into_any_element()
-                }),
-                ),
+                })),
         )
         .into_any_element()
 }

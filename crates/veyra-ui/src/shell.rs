@@ -1,7 +1,9 @@
 use crate::state::*;
 use crate::views;
-use crate::widgets::{BtnTone, keycap_pair, status_dot, tag, veyra_btn, veyra_icon_btn};
+use crate::widgets::{BtnTone, keycap, keycap_pair, status_dot, tag, veyra_btn, veyra_icon_btn};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -11,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use veyra_appimage::{
     AppImageItem, AppImageManager, SandboxMode, ScanReport, UpdateAvailability, apply_update,
-    check_for_update,
+    check_for_update, extract_cached_preview_icon,
 };
 use veyra_core::{
     AccentPreset, DistroInfo, SystemCapabilities, ThemePreference, UiDensity, VeyraConfig,
@@ -69,6 +71,7 @@ pub struct VeyraShell {
     pub selected_flatpak_perms: Vec<String>,
     pub pending_updates: Vec<PendingUpdate>,
     pub checking_updates: bool,
+    pub updates_checked: bool,
     pub arch_orphans: Vec<String>,
 
     // Services & Startup
@@ -86,10 +89,20 @@ pub struct VeyraShell {
     pub devices: DevicesSnapshot,
     pub cleanup_targets: Vec<CleanupTarget>,
 
-    // Command Palette (Ctrl+K) & Live Streaming Drawer
+    // Command Palette (Ctrl+K), Confirmation Modal & Live Streaming Drawer
     pub command_palette_open: bool,
     pub palette_anim_epoch: usize,
+    pub palette_selected_idx: usize,
+    pub confirm_dialog: Option<ConfirmDialog>,
+    pub confirm_anim_epoch: usize,
     pub command_drawer: CommandDrawerState,
+
+    // Continuous hardware sliders (PipeWire Volume & Display Backlight)
+    pub volume_slider: Entity<SliderState>,
+    pub brightness_slider: Entity<SliderState>,
+    pub last_applied_volume: u8,
+    pub last_applied_brightness: u8,
+    pub pending_slider_sync: bool,
 
     // Input entities
     pub palette_input: Entity<InputState>,
@@ -164,9 +177,35 @@ impl VeyraShell {
         let service_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter units…"));
         let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter system fonts…"));
 
+        let volume_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(50.0)
+        });
+        let brightness_slider = cx.new(|_| {
+            SliderState::new()
+                .min(5.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(100.0)
+        });
+
         let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(&palette_input, window, |this, _, ev: &InputEvent, _, cx| {
+            match ev {
+                InputEvent::Change => {
+                    this.palette_selected_idx = 0;
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
+                _ => {}
+            }
+        }));
         for inp in [
-            &palette_input,
             &appimage_search,
             &ai_update_url_input,
             &ai_args_input,
@@ -183,6 +222,54 @@ impl VeyraShell {
                 let _ = this;
             }));
         }
+
+        subs.push(cx.subscribe(&volume_slider, |this, _, ev: &SliderEvent, cx| {
+            match ev {
+                SliderEvent::Change(val) => {
+                    let pct = val.end().round().clamp(0.0, 100.0) as u8;
+                    this.devices.audio.volume_percent = pct;
+                    if pct.abs_diff(this.last_applied_volume) >= 4 {
+                        this.last_applied_volume = pct;
+                        cx.background_executor()
+                            .spawn(async move {
+                                let _ = set_volume_percent(pct);
+                            })
+                            .detach();
+                    }
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    let pct = val.end().round().clamp(0.0, 100.0) as u8;
+                    this.devices.audio.volume_percent = pct;
+                    this.last_applied_volume = pct;
+                    this.set_volume(pct, cx);
+                }
+            }
+        }));
+
+        subs.push(cx.subscribe(&brightness_slider, |this, _, ev: &SliderEvent, cx| {
+            match ev {
+                SliderEvent::Change(val) => {
+                    let pct = val.end().round().clamp(5.0, 100.0) as u8;
+                    this.devices.brightness_percent = Some(pct);
+                    if pct.abs_diff(this.last_applied_brightness) >= 5 {
+                        this.last_applied_brightness = pct;
+                        cx.background_executor()
+                            .spawn(async move {
+                                let _ = set_brightness_percent(pct);
+                            })
+                            .detach();
+                    }
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    let pct = val.end().round().clamp(5.0, 100.0) as u8;
+                    this.devices.brightness_percent = Some(pct);
+                    this.last_applied_brightness = pct;
+                    this.set_brightness(pct, cx);
+                }
+            }
+        }));
 
         let focus_handle = cx.focus_handle();
 
@@ -244,6 +331,7 @@ impl VeyraShell {
             selected_flatpak_perms: Vec::new(),
             pending_updates: Vec::new(),
             checking_updates: false,
+            updates_checked: false,
             arch_orphans: Vec::new(),
             service_tab: ServiceTab::System,
             service_filter: ServiceFilter::All,
@@ -258,7 +346,21 @@ impl VeyraShell {
             cleanup_targets: Vec::new(),
             command_palette_open: std::env::var("VEYRA_OPEN_PALETTE").is_ok(),
             palette_anim_epoch: 0,
+            palette_selected_idx: 0,
+            confirm_dialog: std::env::var("VEYRA_OPEN_CONFIRM").ok().map(|_| ConfirmDialog {
+                title: "Clean duplicate AppImage copies?".into(),
+                message: "Older versions across 3 duplicate AppImage groups will be removed while keeping the newest managed copy.".into(),
+                detail: Some("Reclaims 798.7 MiB across ~/Downloads and ~/Applications".into()),
+                confirm_label: "Clean old copies".into(),
+                action: ConfirmAction::CleanDuplicateAppImages,
+            }),
+            confirm_anim_epoch: 0,
             command_drawer: CommandDrawerState::default(),
+            volume_slider,
+            brightness_slider,
+            last_applied_volume: 50,
+            last_applied_brightness: 100,
+            pending_slider_sync: true,
             palette_input,
             appimage_search,
             ai_update_url_input,
@@ -333,6 +435,8 @@ impl VeyraShell {
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.command_palette_open = !self.command_palette_open;
         if self.command_palette_open {
+            self.confirm_dialog = None;
+            self.palette_selected_idx = 0;
             self.palette_anim_epoch = self.palette_anim_epoch.wrapping_add(1);
             self.palette_input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
@@ -342,8 +446,39 @@ impl VeyraShell {
         cx.notify();
     }
 
+    pub fn request_confirm(&mut self, dialog: ConfirmDialog, cx: &mut Context<Self>) {
+        self.command_palette_open = false;
+        self.confirm_anim_epoch = self.confirm_anim_epoch.wrapping_add(1);
+        self.confirm_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    pub fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+        if self.confirm_dialog.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn execute_confirmed(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.confirm_dialog.take() else {
+            return;
+        };
+        match dialog.action {
+            ConfirmAction::UninstallAppImage(item) => self.uninstall_appimage(*item, cx),
+            ConfirmAction::CleanDuplicateAppImages => self.clean_duplicate_appimages(cx),
+            ConfirmAction::UninstallPackage(act) => self.run_upgrade_action(act, cx),
+            ConfirmAction::RunCleanup(target) => self.run_cleanup(target, cx),
+            ConfirmAction::RemoveArchOrphans => self.remove_arch_orphans(cx),
+            ConfirmAction::KillProcess { pid, name } => {
+                self.signal_process(pid, &name, true, cx);
+            }
+        }
+    }
+
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) {
-        if self.command_palette_open {
+        if self.confirm_dialog.take().is_some() {
+            cx.notify();
+        } else if self.command_palette_open {
             self.command_palette_open = false;
             cx.notify();
         } else if self.command_drawer.open && !self.command_drawer.running {
@@ -464,6 +599,13 @@ impl VeyraShell {
             let _ = this.update(cx, |shell, cx| {
                 let total = report.items.len();
                 let inbox = report.inbox_count;
+                let missing_icons: Vec<(String, std::path::PathBuf, Option<u64>)> = report
+                    .items
+                    .iter()
+                    .filter(|i| i.resolved_icon.is_none() && i.squashfs_offset.is_some())
+                    .map(|i| (i.id.clone(), i.path.clone(), i.squashfs_offset))
+                    .collect();
+
                 shell.appimage_report = report;
                 if shell.selected_appimage_id.is_none()
                     && let Some(first) = shell.appimage_report.items.first()
@@ -471,6 +613,47 @@ impl VeyraShell {
                     shell.selected_appimage_id = Some(first.id.clone());
                 }
                 shell.status_message = format!("{total} AppImages indexed ({inbox} in inbox)");
+                if !missing_icons.is_empty() {
+                    shell.extract_missing_appimage_icons(missing_icons, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn extract_missing_appimage_icons(
+        &mut self,
+        missing: Vec<(String, std::path::PathBuf, Option<u64>)>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let resolved: Vec<(String, std::path::PathBuf)> = cx
+                .background_executor()
+                .spawn(async move {
+                    missing
+                        .into_iter()
+                        .filter_map(|(id, path, off)| {
+                            extract_cached_preview_icon(&path, off, &id).map(|icon| (id, icon))
+                        })
+                        .collect()
+                })
+                .await;
+
+            if resolved.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |shell, cx| {
+                for (id, icon) in resolved {
+                    if let Some(item) = shell
+                        .appimage_report
+                        .items
+                        .iter_mut()
+                        .find(|i| i.id == id)
+                    {
+                        item.resolved_icon = Some(icon);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -858,6 +1041,7 @@ impl VeyraShell {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.checking_updates = false;
+                shell.updates_checked = true;
                 let count = updates.len();
                 shell.pending_updates = updates;
                 shell.status_message = if count == 0 {
@@ -1184,7 +1368,12 @@ impl VeyraShell {
                 .spawn(async move { load_devices_snapshot() })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.last_applied_volume = dev.audio.volume_percent;
+                if let Some(br) = dev.brightness_percent {
+                    shell.last_applied_brightness = br;
+                }
                 shell.devices = dev;
+                shell.pending_slider_sync = true;
                 cx.notify();
             });
         })
@@ -1460,26 +1649,25 @@ impl VeyraShell {
 
     // ---------- Unified Full-Width Lycoris-Caliber Chrome ----------
 
-    fn render_unified_topbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_unified_topbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &self.palette;
         let sidebar_w = if self.sidebar_collapsed { 52.0 } else { 224.0 };
-        let left_min_w = if self.sidebar_collapsed { 290.0 } else { 456.0 };
+        let compact = window.viewport_size().width < px(1020.);
+        let brand = img(SharedString::from("icons/veyra-256.png")).size(px(23.)).flex_shrink_0();
 
         h_flex()
             .w_full()
-            .h(px(40.0))
+            .h(px(44.0))
             .bg(p.bg_chrome)
             .border_b_1()
             .border_color(p.hairline)
             .items_center()
             .flex_shrink_0()
-            // Left identity zone (clean Lycoris-style pure typography — no icon!) + ghost actions.
-            // Equal flex_1() on left and right keeps the center search pill mathematically dead-center
-            // on 1280px & 1920px without any absolute overlay blocking pointer events.
+            // Balance both sides of the command field until the toolbar needs more space.
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w(px(left_min_w))
+                    .min_w(px(sidebar_w + if compact { 220. } else { 330. }))
                     .h_full()
                     .items_center()
                     .child(
@@ -1498,20 +1686,16 @@ impl VeyraShell {
                                 this.navigate(NavSection::Overview, cx);
                             }))
                             .child(if self.sidebar_collapsed {
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text_primary)
-                                    .child("V")
-                                    .into_any_element()
+                                brand.into_any_element()
                             } else {
                                 h_flex()
-                                    .gap(px(6.0))
+                                    .gap(px(8.0))
                                     .items_center()
                                     .overflow_hidden()
+                                    .child(brand)
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .text_size(px(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.text_primary)
                                             .child("Veyra"),
@@ -1527,7 +1711,7 @@ impl VeyraShell {
                                             .text_size(px(13.0))
                                             .text_color(p.text_secondary)
                                             .truncate()
-                                            .child(self.distro.id.clone()),
+                                            .child(self.active_section.title()),
                                     )
                                     .into_any_element()
                             }),
@@ -1544,6 +1728,8 @@ impl VeyraShell {
                                     "tb-check-upd",
                                     if self.checking_updates {
                                         "Checking…"
+                                    } else if compact {
+                                        "Updates"
                                     } else {
                                         "Check updates"
                                     },
@@ -1558,7 +1744,7 @@ impl VeyraShell {
                             .child(
                                 veyra_btn(
                                     "tb-scan-ai",
-                                    "Scan AppImages",
+                                    if compact { "Scan" } else { "Scan AppImages" },
                                     Some(IconName::Inbox),
                                     BtnTone::Ghost,
                                     p,
@@ -1574,9 +1760,9 @@ impl VeyraShell {
             .child(
                 div()
                     .id("topbar-cmd-palette")
-                    .w(px(320.0))
+                    .w(px(if compact { 256. } else { 340. }))
                     .flex_shrink_0()
-                    .h(px(27.0))
+                    .h(px(30.0))
                     .px(px(10.0))
                     .rounded(px(6.0))
                     .bg(p.bg_input)
@@ -1601,7 +1787,7 @@ impl VeyraShell {
                             .gap(px(7.0))
                             .items_center()
                             .child(Icon::new(IconName::Search).size(px(13.0)))
-                            .child(div().text_xs().child("Search or run a command")),
+                            .child(div().text_size(rems(0.82)).child(if compact { "Search commands" } else { "Search or run a command" })),
                     )
                     .child(keycap_pair("Ctrl", "K", p)),
             )
@@ -1622,6 +1808,7 @@ impl VeyraShell {
                             } else {
                                 IconName::Moon
                             },
+                            if p.is_dark { "Switch to light mode" } else { "Switch to dark mode" },
                             false,
                             p,
                         )
@@ -1633,6 +1820,7 @@ impl VeyraShell {
                         veyra_icon_btn(
                             "tb-drawer",
                             IconName::SquareTerminal,
+                            "Toggle task output",
                             self.command_drawer.open || self.command_drawer.running,
                             p,
                         )
@@ -1665,8 +1853,12 @@ impl VeyraShell {
 
             div()
                 .id(SharedString::from(format!("nav-{}", section.title())))
+                .role(Role::Button)
+                .aria_label(section.title())
+                .aria_selected(active)
+                .when(collapsed, |el| el.tooltip(move |window, cx| Tooltip::new(section.title()).build(window, cx)))
                 .w_full()
-                .h(px(28.0))
+                .h(px(32.0))
                 .px(px(9.0))
                 .rounded(px(6.0))
                 .bg(row_bg)
@@ -1691,11 +1883,11 @@ impl VeyraShell {
                     h_flex()
                         .gap(px(9.0))
                         .items_center()
-                        .child(Icon::new(section.icon()).size(px(14.0)).text_color(icon_fg))
+                        .child(Icon::new(section.icon()).size(px(15.0)).text_color(icon_fg))
                         .when(!collapsed, |el| {
                             el.child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_sm()
                                     .font_weight(if active {
                                         FontWeight::MEDIUM
                                     } else {
@@ -1722,7 +1914,7 @@ impl VeyraShell {
                 .px(px(9.0))
                 .pt(px(14.0))
                 .pb(px(4.0))
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text_muted)
                 .child(label)
@@ -1747,6 +1939,9 @@ impl VeyraShell {
             .child(
                 v_flex()
                     .w_full()
+                    .id("nav-scroll")
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .px(px(8.0))
                     .py(px(10.0))
                     .gap(px(2.0))
@@ -1771,6 +1966,7 @@ impl VeyraShell {
             .child(
                 v_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .px(px(8.0))
                     .py(px(10.0))
                     .gap(px(4.0))
@@ -1862,7 +2058,7 @@ impl VeyraShell {
                             .child(badge),
                     )
                     .child(
-                        veyra_icon_btn("drawer-close", IconName::Close, false, p).on_click(
+                        veyra_icon_btn("drawer-close", IconName::Close, "Close task output", false, p).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.command_drawer.open = false;
                                 cx.notify();
@@ -1889,7 +2085,7 @@ impl VeyraShell {
         let p = &self.palette;
         h_flex()
             .w_full()
-            .h(px(28.0))
+            .h(px(30.0))
             .px(px(10.0))
             .bg(p.bg_chrome)
             .border_t_1()
@@ -1899,11 +2095,14 @@ impl VeyraShell {
             .flex_shrink_0()
             .child(
                 h_flex()
+                    .min_w_0()
                     .gap(px(10.0))
                     .items_center()
                     .child(
                         div()
                             .id("sb-toggle-sidebar")
+                            .aria_label("Toggle sidebar")
+                            .tooltip(|window, cx| Tooltip::new("Toggle sidebar  ·  Ctrl+B").build(window, cx))
                             .size(px(22.0))
                             .rounded(px(4.0))
                             .flex()
@@ -1921,6 +2120,7 @@ impl VeyraShell {
                         div()
                             .text_xs()
                             .text_color(p.text_secondary)
+                            .truncate()
                             .child(self.status_message.clone()),
                     )
                     .child(
@@ -1936,6 +2136,7 @@ impl VeyraShell {
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap(px(8.0))
                     .items_center()
                     .child(
@@ -1981,11 +2182,9 @@ impl VeyraShell {
             )
     }
 
-    fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &self.palette;
+    fn filtered_palette_commands(&self, cx: &App) -> Vec<PaletteCommand> {
         let query = self.palette_input.read(cx).value().to_lowercase();
-        let all = self.build_palette_commands();
-        let matches: Vec<PaletteCommand> = all
+        self.build_palette_commands()
             .into_iter()
             .filter(|c| {
                 query.is_empty()
@@ -1993,56 +2192,203 @@ impl VeyraShell {
                     || c.subtitle.to_lowercase().contains(&query)
             })
             .take(10)
-            .collect();
+            .collect()
+    }
+
+    fn handle_overlay_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control;
+        let shift = ev.keystroke.modifiers.shift;
+
+        // 1. Confirmation dialog takes top priority
+        if self.confirm_dialog.is_some() {
+            match key {
+                "escape" => {
+                    self.cancel_confirm(cx);
+                    cx.stop_propagation();
+                }
+                "enter" => {
+                    self.execute_confirmed(cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // 2. Command Palette keyboard navigation (runs in capture phase before Input swallows arrows/Enter)
+        if self.command_palette_open {
+            let matches = self.filtered_palette_commands(cx);
+            let len = matches.len();
+            match key {
+                "escape" => {
+                    self.command_palette_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "down" => {
+                    if len > 0 {
+                        self.palette_selected_idx = (self.palette_selected_idx + 1) % len;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "up" => {
+                    if len > 0 {
+                        self.palette_selected_idx =
+                            (self.palette_selected_idx + len - 1) % len;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "tab" => {
+                    if len > 0 {
+                        self.palette_selected_idx = if shift {
+                            (self.palette_selected_idx + len - 1) % len
+                        } else {
+                            (self.palette_selected_idx + 1) % len
+                        };
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "n" if ctrl => {
+                    if len > 0 {
+                        self.palette_selected_idx = (self.palette_selected_idx + 1) % len;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "p" if ctrl => {
+                    if len > 0 {
+                        self.palette_selected_idx =
+                            (self.palette_selected_idx + len - 1) % len;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "enter" => {
+                    if let Some(cmd) = matches.get(self.palette_selected_idx.min(len.saturating_sub(1))) {
+                        let act = cmd.action.clone();
+                        self.execute_palette_action(act, window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = &self.palette;
+        let matches = self.filtered_palette_commands(cx);
+        let selected_idx = if matches.is_empty() {
+            0
+        } else {
+            self.palette_selected_idx.min(matches.len() - 1)
+        };
 
         let mut list = v_flex().w_full().gap(px(2.0)).p(px(6.0));
-        for cmd in matches {
-            let act = cmd.action.clone();
+        if matches.is_empty() {
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("pal-{}", cmd.id)))
                     .w_full()
-                    .h(px(38.0))
-                    .px(px(10.0))
-                    .rounded(px(6.0))
-                    .hover(|s| s.bg(p.bg_hover))
-                    .active(|s| s.bg(p.bg_selected))
-                    .cursor_pointer()
+                    .py(px(28.0))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.execute_palette_action(act.clone(), window, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .gap(px(10.0))
-                            .items_center()
-                            .min_w_0()
-                            .child(Icon::new(cmd.icon).size(px(14.0)).text_color(p.text_muted))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(p.text_primary)
-                                            .child(cmd.title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.text_muted)
-                                            .truncate()
-                                            .child(cmd.subtitle),
-                                    ),
-                            ),
-                    )
-                    .when_some(cmd.shortcut, |el, (a, b)| el.child(keycap_pair(a, b, p))),
+                    .justify_center()
+                    .text_xs()
+                    .text_color(p.text_muted)
+                    .child("No matching commands"),
             );
+        } else {
+            for (idx, cmd) in matches.into_iter().enumerate() {
+                let act = cmd.action.clone();
+                let is_sel = idx == selected_idx;
+                let row_bg = if is_sel {
+                    p.accent_wash
+                } else {
+                    hsla(0., 0., 0., 0.)
+                };
+                let row_border = if is_sel {
+                    p.accent_border
+                } else {
+                    hsla(0., 0., 0., 0.)
+                };
+                let hover_bg = if is_sel {
+                    p.accent_wash_hover
+                } else {
+                    p.bg_hover
+                };
+                let icon_fg = if is_sel { p.accent } else { p.text_muted };
+
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("pal-{}", cmd.id)))
+                        .w_full()
+                        .h(px(38.0))
+                        .px(px(10.0))
+                        .rounded(px(6.0))
+                        .bg(row_bg)
+                        .border_1()
+                        .border_color(row_border)
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(|s| s.bg(p.bg_selected))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.execute_palette_action(act.clone(), window, cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .gap(px(10.0))
+                                .items_center()
+                                .min_w_0()
+                                .child(Icon::new(cmd.icon).size(px(14.0)).text_color(icon_fg))
+                                .child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_primary)
+                                                .child(cmd.title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(if is_sel {
+                                                    p.text_secondary
+                                                } else {
+                                                    p.text_muted
+                                                })
+                                                .truncate()
+                                                .child(cmd.subtitle),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(6.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .when_some(cmd.shortcut, |el, (a, b)| {
+                                    el.child(keycap_pair(a, b, p))
+                                })
+                                .when(is_sel, |el| el.child(keycap("↵", p))),
+                        ),
+                );
+            }
         }
 
         let card = div()
@@ -2074,9 +2420,47 @@ impl VeyraShell {
                                     .min_w_0()
                                     .child(Input::new(&self.palette_input).appearance(false)),
                             )
-                            .child(crate::widgets::keycap("Esc", p)),
+                            .child(keycap("Esc", p)),
                     )
-                    .child(list),
+                    .child(list)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(px(30.0))
+                            .px(px(14.0))
+                            .bg(p.bg_secondary)
+                            .border_t_1()
+                            .border_color(p.hairline)
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .gap(px(12.0))
+                                    .items_center()
+                                    .child(
+                                        h_flex()
+                                            .gap(px(4.0))
+                                            .items_center()
+                                            .child(keycap("↑", p))
+                                            .child(keycap("↓", p))
+                                            .child(div().text_xs().text_color(p.text_muted).child("Navigate")),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(4.0))
+                                            .items_center()
+                                            .child(keycap("↵", p))
+                                            .child(div().text_xs().text_color(p.text_muted).child("Run")),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .child(keycap("Esc", p))
+                                    .child(div().text_xs().text_color(p.text_muted).child("Close")),
+                            ),
+                    ),
             )
             .with_animation(
                 SharedString::from(format!("pal-anim-{}", self.palette_anim_epoch)),
@@ -2099,10 +2483,182 @@ impl VeyraShell {
             }))
             .child(card)
     }
+
+    fn render_confirm_dialog(
+        &self,
+        dialog: &ConfirmDialog,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = &self.palette;
+        let mono = SharedString::from(self.resolved_mono_font.clone());
+        let danger_btn_bg: Hsla = if p.is_dark {
+            rgba(0xDC2626D8).into()
+        } else {
+            rgb(0xDC2626).into()
+        };
+        let danger_btn_hover: Hsla = rgb(0xEF4444).into();
+
+        let card = div()
+            .id("confirm-card")
+            .w(px(450.0))
+            .rounded(px(12.0))
+            .bg(p.bg_elevated)
+            .border_1()
+            .border_color(p.border_control_hover)
+            .shadow_lg()
+            .overflow_hidden()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                v_flex()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .p(px(20.0))
+                            .gap(px(12.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(11.0))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .size(px(30.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.danger_wash)
+                                            .border_1()
+                                            .border_color(p.danger)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_shrink_0()
+                                            .child(
+                                                Icon::new(IconName::TriangleAlert)
+                                                    .size(px(15.0))
+                                                    .text_color(p.danger),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(15.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text_primary)
+                                            .child(dialog.title.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_secondary)
+                                    .child(dialog.message.clone()),
+                            )
+                            .when_some(dialog.detail.clone(), |el, det| {
+                                el.child(
+                                    div()
+                                        .w_full()
+                                        .px(px(10.0))
+                                        .py(px(8.0))
+                                        .rounded(px(6.0))
+                                        .bg(p.bg_input)
+                                        .border_1()
+                                        .border_color(p.hairline)
+                                        .text_xs()
+                                        .font_family(mono)
+                                        .text_color(p.text_muted)
+                                        .truncate()
+                                        .child(det),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px(px(18.0))
+                            .py(px(12.0))
+                            .bg(p.bg_secondary)
+                            .border_t_1()
+                            .border_color(p.hairline)
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .gap(px(5.0))
+                                    .items_center()
+                                    .child(keycap("Esc", p))
+                                    .child(div().text_xs().text_color(p.text_muted).child("Cancel")),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(
+                                        veyra_btn(
+                                            "confirm-cancel",
+                                            "Cancel",
+                                            None,
+                                            BtnTone::Subtle,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_confirm(cx);
+                                        })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("confirm-ok")
+                                            .h(px(28.0))
+                                            .px(px(13.0))
+                                            .rounded(px(6.0))
+                                            .bg(danger_btn_bg)
+                                            .hover(move |s| s.bg(danger_btn_hover))
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(0xFFFFFF))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.execute_confirmed(cx);
+                                            }))
+                                            .child(dialog.confirm_label.clone()),
+                                    ),
+                            ),
+                    ),
+            )
+            .with_animation(
+                SharedString::from(format!("cfm-anim-{}", self.confirm_anim_epoch)),
+                Animation::new(DIALOG_OPEN).with_easing(ease_out),
+                |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 8.0)),
+            );
+
+        div()
+            .id("confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000084))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cancel_confirm(cx);
+            }))
+            .child(card)
+    }
 }
 
 impl Render for VeyraShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_slider_sync {
+            self.pending_slider_sync = false;
+            let vol = self.devices.audio.volume_percent as f32;
+            self.volume_slider
+                .update(cx, |s, cx| s.set_value(vol, window, cx));
+            if let Some(br) = self.devices.brightness_percent {
+                self.brightness_slider
+                    .update(cx, |s, cx| s.set_value(br as f32, window, cx));
+            }
+        }
+
         let p = self.palette;
         let ui_font = SharedString::from(self.resolved_ui_font.clone());
 
@@ -2116,7 +2672,7 @@ impl Render for VeyraShell {
         );
 
         let active_view: AnyElement = match self.active_section {
-            NavSection::Overview => views::overview::render_overview(self, cx).into_any_element(),
+            NavSection::Overview => views::overview::render_overview(self, window, cx).into_any_element(),
             NavSection::AppImages => {
                 views::appimages::render_appimages(self, window, cx).into_any_element()
             }
@@ -2146,6 +2702,9 @@ impl Render for VeyraShell {
             .id("veyra-root")
             .track_focus(&self.focus_handle)
             .key_context("Veyra")
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_overlay_key_down(ev, window, cx);
+            }))
             .on_action(cx.listener(|_, _: &QuitApp, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx);
@@ -2194,13 +2753,12 @@ impl Render for VeyraShell {
             }))
             .relative()
             .size_full()
-            .bg(p.bg_canvas)
             .text_color(p.text_primary)
             .font_family(ui_font)
             .flex()
             .flex_col()
             // Unified edge-to-edge top bar (just like Lycoris)
-            .child(self.render_unified_topbar(cx))
+            .child(self.render_unified_topbar(window, cx))
             // Body: Sidebar + Active Canvas (+ optional live task drawer)
             .child(
                 h_flex()
@@ -2225,14 +2783,15 @@ impl Render for VeyraShell {
                                     .into_any_element()
                             } else {
                                 div()
-                                    .id("veyra-scroll-canvas")
+                                    .id(self.active_section.title())
+                                    .bg(p.bg_canvas)
                                     .flex_1()
                                     .min_h_0()
                                     .min_w_0()
                                     .w_full()
                                     .overflow_y_scroll()
-                                    .px(px(36.0))
-                                    .py(px(32.0))
+                                    .px(px(if window.viewport_size().width < px(1060.) { 22. } else { 36. }))
+                                    .py(px(24.0))
                                     .child(
                                         div()
                                             .w_full()
@@ -2252,6 +2811,10 @@ impl Render for VeyraShell {
             // Floating animated Command Palette
             .when(self.command_palette_open, |el| {
                 el.child(self.render_command_palette(cx))
+            })
+            // Floating Confirmation Modal for destructive actions
+            .when_some(self.confirm_dialog.as_ref(), |el, dialog| {
+                el.child(self.render_confirm_dialog(dialog, cx))
             })
     }
 }

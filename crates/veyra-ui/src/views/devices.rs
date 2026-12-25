@@ -3,6 +3,7 @@ use crate::widgets::{
     hairline_bar, meta_row, section_heading, segment_item, segmented_track, setting_row,
     status_dot, tag, veyra_toggle,
 };
+use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -26,16 +27,16 @@ pub fn render_devices(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                 .gap(px(3.0))
                 .child(
                     div()
-                        .text_size(px(20.0))
+                        .text_size(px(23.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_primary)
                         .child("Devices & Power"),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(rems(0.82))
                         .text_color(p.text_muted)
-                        .child("PipeWire audio routing, displays, backlight, and battery health"),
+                        .child("Audio, displays, brightness and battery health"),
                 ),
         )
         // Audio section
@@ -45,42 +46,55 @@ pub fn render_devices(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                 .child(section_heading("Audio", p))
                 .child(setting_row(
                     "Output volume",
-                    format!(
-                        "{}%{}",
-                        dev.audio.volume_percent,
-                        if dev.audio.muted { " · muted" } else { "" }
-                    ),
-                    segmented_track(p).children([0u8, 20, 40, 60, 80, 100].into_iter().map(|pct| {
-                        segment_item(
-                            SharedString::from(format!("vol-{pct}")),
-                            format!("{pct}%"),
-                            dev.audio.volume_percent.abs_diff(pct) <= 4,
-                            p,
+                    if dev.audio.muted {
+                        "The default output is muted."
+                    } else {
+                        "Volume of the default output."
+                    },
+                    h_flex()
+                        .gap(px(12.0))
+                        .items_center()
+                        .child(
+                            div().w(px(210.0)).child(
+                                Slider::new(&shell.volume_slider)
+                                    .horizontal()
+                                    .bg(p.accent)
+                                    .text_color(rgb(0xF6F6FA)),
+                            ),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_volume(pct, cx);
-                        }))
-                    })),
+                        .child(
+                            div()
+                                .w(px(38.0))
+                                .text_right()
+                                .text_xs()
+                                .font_family(mono.clone())
+                                .text_color(if dev.audio.muted {
+                                    p.text_muted
+                                } else {
+                                    p.text_primary
+                                })
+                                .child(format!("{}%", dev.audio.volume_percent)),
+                        ),
                     p,
                 ))
                 .child(setting_row(
                     "Audio output enabled",
                     "Mute or unmute the default PipeWire output sink",
-                    veyra_toggle("dev-aud-mut", !dev.audio.muted, p).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    veyra_toggle("dev-aud-mut", !dev.audio.muted, p)
+                        .aria_label("Audio output")
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_audio_mute(cx);
-                        },
-                    )),
+                        })),
                     p,
                 ))
                 .child(setting_row(
                     "Microphone active",
                     "Mute or unmute the default input source",
-                    veyra_toggle("dev-mic-mut", !dev.audio.mic_muted, p).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    veyra_toggle("dev-mic-mut", !dev.audio.mic_muted, p)
+                        .aria_label("Microphone")
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_mic_mute(cx);
-                        },
-                    )),
+                        })),
                     p,
                 ))
                 .when(!dev.audio.sinks.is_empty(), |el| {
@@ -140,18 +154,27 @@ pub fn render_devices(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                 .when_some(dev.brightness_percent, |el, br| {
                     el.child(setting_row(
                         "Screen brightness",
-                        format!("Current panel backlight level: {br}%"),
-                        segmented_track(p).children([15u8, 35, 55, 75, 100].into_iter().map(|pct| {
-                            segment_item(
-                                SharedString::from(format!("br-{pct}")),
-                                format!("{pct}%"),
-                                br.abs_diff(pct) <= 5,
-                                p,
+                        "Backlight level of the built-in display.",
+                        h_flex()
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(
+                                div().w(px(210.0)).child(
+                                    Slider::new(&shell.brightness_slider)
+                                        .horizontal()
+                                        .bg(p.accent)
+                                        .text_color(rgb(0xF6F6FA)),
+                                ),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_brightness(pct, cx);
-                            }))
-                        })),
+                            .child(
+                                div()
+                                    .w(px(38.0))
+                                    .text_right()
+                                    .text_xs()
+                                    .font_family(mono.clone())
+                                    .text_color(p.text_primary)
+                                    .child(format!("{br}%")),
+                            ),
                         p,
                     ))
                 })
@@ -218,9 +241,11 @@ pub fn render_devices(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                                 current == prof,
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_power_profile(prof, cx);
-                            }))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.set_power_profile(prof, cx);
+                                },
+                            ))
                         })),
                         p,
                     ))
@@ -234,15 +259,9 @@ pub fn render_devices(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                             .child(
                                 h_flex()
                                     .justify_between()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.text_secondary)
-                                            .child(format!(
-                                                "{} · {}",
-                                                dev.battery.model, dev.battery.status
-                                            )),
-                                    )
+                                    .child(div().text_xs().text_color(p.text_secondary).child(
+                                        format!("{} · {}", dev.battery.model, dev.battery.status),
+                                    ))
                                     .child(
                                         div()
                                             .text_xs()
@@ -251,7 +270,12 @@ pub fn render_devices(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                                             .child(format!("{}%", dev.battery.percentage)),
                                     ),
                             )
-                            .child(hairline_bar(dev.battery.percentage as f32, p.accent, p, 4.0))
+                            .child(hairline_bar(
+                                dev.battery.percentage as f32,
+                                p.accent,
+                                p,
+                                4.0,
+                            ))
                             .child(
                                 v_flex()
                                     .when_some(dev.battery.health_percent, |m, h| {

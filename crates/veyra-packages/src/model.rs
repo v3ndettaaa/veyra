@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PackageSource {
@@ -56,6 +57,8 @@ pub struct InstalledPackage {
     pub install_date: Option<String>,
     pub homepage: Option<String>,
     pub exec_cmd: Option<String>,
+    #[serde(default)]
+    pub icon_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
