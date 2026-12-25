@@ -500,7 +500,7 @@ fn clean_display_name(stem: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
 
-    if cleaned.is_empty() {
+    if cleaned.trim().is_empty() {
         stem.to_string()
     } else {
         cleaned

@@ -32,6 +32,7 @@ impl ThemePreference {
 #[serde(rename_all = "lowercase")]
 pub enum AccentPreset {
     #[default]
+    Teal,
     Slate,
     Violet,
     Sky,
@@ -42,7 +43,8 @@ pub enum AccentPreset {
 }
 
 impl AccentPreset {
-    pub const ALL: [AccentPreset; 7] = [
+    pub const ALL: [AccentPreset; 8] = [
+        AccentPreset::Teal,
         AccentPreset::Slate,
         AccentPreset::Violet,
         AccentPreset::Sky,
@@ -54,13 +56,14 @@ impl AccentPreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Teal => "Teal",
             Self::Slate => "Slate",
             Self::Violet => "Violet",
-            Self::Sky => "Ice Sky",
+            Self::Sky => "Sky",
             Self::Emerald => "Emerald",
             Self::Amber => "Amber",
             Self::Rose => "Rose",
-            Self::Mono => "Monochrome",
+            Self::Mono => "Mono",
         }
     }
 }
@@ -132,14 +135,14 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme: ThemePreference::Dark,
-            accent: AccentPreset::Slate,
+            accent: AccentPreset::Teal,
             translucent: true,
-            opacity: 0.90,
+            opacity: 0.87,
             density: UiDensity::Comfortable,
             ui_font: "Google Sans".to_string(),
             mono_font: "JetBrainsMono Nerd Font".to_string(),
-            font_size: 14.0,
-            mono_font_size: 12.5,
+            font_size: 13.5,
+            mono_font_size: 12.0,
         }
     }
 }

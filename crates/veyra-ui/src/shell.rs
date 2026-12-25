@@ -1,9 +1,8 @@
 use crate::state::*;
 use crate::views;
-use crate::widgets::{keycap, pill, section_eyebrow};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use crate::widgets::{BtnTone, keycap_pair, status_dot, tag, veyra_btn, veyra_icon_btn};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use smol::Timer;
@@ -31,7 +30,9 @@ use veyra_system::{
     set_default_audio_sink, set_power_profile, set_volume_percent, terminate_process,
     toggle_autostart, toggle_mic_mute, toggle_volume_mute, wifi_connect, wifi_set_enabled,
 };
-use veyra_theme::{SystemFonts, VeyraPalette, apply_theme, discover_system_fonts};
+use veyra_theme::{
+    DIALOG_OPEN, SystemFonts, VeyraPalette, apply_theme, discover_system_fonts, ease_out,
+};
 
 pub struct VeyraShell {
     pub config: VeyraConfig,
@@ -43,7 +44,10 @@ pub struct VeyraShell {
     pub palette: VeyraPalette,
 
     pub active_section: NavSection,
+    pub settings_tab: SettingsTab,
+    pub sidebar_collapsed: bool,
     pub status_message: String,
+    pub username: String,
 
     // Live telemetry
     pub telemetry_snapshot: SystemSnapshot,
@@ -84,6 +88,7 @@ pub struct VeyraShell {
 
     // Command Palette (Ctrl+K) & Live Streaming Drawer
     pub command_palette_open: bool,
+    pub palette_anim_epoch: usize,
     pub command_drawer: CommandDrawerState,
 
     // Input entities
@@ -103,7 +108,27 @@ pub struct VeyraShell {
 
 impl VeyraShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let config = VeyraConfig::load_or_default();
+        let mut config = VeyraConfig::load_or_default();
+        if let Ok(override_theme) = std::env::var("VEYRA_THEME") {
+            match override_theme.to_lowercase().as_str() {
+                "light" => config.appearance.theme = ThemePreference::Light,
+                "dark" => config.appearance.theme = ThemePreference::Dark,
+                _ => {}
+            }
+        }
+        if let Ok(override_accent) = std::env::var("VEYRA_ACCENT") {
+            match override_accent.to_lowercase().as_str() {
+                "teal" => config.appearance.accent = AccentPreset::Teal,
+                "slate" => config.appearance.accent = AccentPreset::Slate,
+                "violet" => config.appearance.accent = AccentPreset::Violet,
+                "sky" => config.appearance.accent = AccentPreset::Sky,
+                "emerald" => config.appearance.accent = AccentPreset::Emerald,
+                "amber" => config.appearance.accent = AccentPreset::Amber,
+                "rose" => config.appearance.accent = AccentPreset::Rose,
+                "mono" => config.appearance.accent = AccentPreset::Mono,
+                _ => {}
+            }
+        }
         let distro = DistroInfo::detect();
         let capabilities = SystemCapabilities::probe();
         let system_fonts = discover_system_fonts();
@@ -117,8 +142,12 @@ impl VeyraShell {
             cx,
         );
 
+        let username = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_else(|_| "user".to_string());
+
         let palette_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Type a command, section, or AppImage name…")
+            InputState::new(window, cx).placeholder("Search or run a command…")
         });
         let appimage_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter AppImages…"));
         let ai_update_url_input = cx.new(|cx| {
@@ -130,22 +159,25 @@ impl VeyraShell {
         let ai_env_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("ELECTRON_OZONE_PLATFORM_HINT=auto")
         });
-        let pkg_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search packages…"));
+        let pkg_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter packages…"));
         let proc_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter processes…"));
         let service_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter units…"));
-        let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search system fonts…"));
+        let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter system fonts…"));
 
         let mut subs = Vec::new();
         for inp in [
             &palette_input,
             &appimage_search,
+            &ai_update_url_input,
+            &ai_args_input,
+            &ai_env_input,
             &pkg_search,
             &proc_search,
             &service_search,
             &font_search,
         ] {
             subs.push(cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
+                if matches!(ev, InputEvent::Change | InputEvent::Focus | InputEvent::Blur) {
                     cx.notify();
                 }
                 let _ = this;
@@ -153,6 +185,36 @@ impl VeyraShell {
         }
 
         let focus_handle = cx.focus_handle();
+
+        // Allow optional initial section via VEYRA_INITIAL_VIEW env var (useful for QA screenshots!)
+        let initial_section = match std::env::var("VEYRA_INITIAL_VIEW")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
+            "appimages" => NavSection::AppImages,
+            "applications" | "apps" => NavSection::Applications,
+            "updates" => NavSection::Updates,
+            "monitor" => NavSection::Monitor,
+            "services" => NavSection::Services,
+            "connectivity" => NavSection::Connectivity,
+            "devices" => NavSection::DevicesPower,
+            "storage" => NavSection::StorageCleaner,
+            "settings" => NavSection::Settings,
+            _ => NavSection::Overview,
+        };
+
+        let initial_settings_tab = match std::env::var("VEYRA_SETTINGS_TAB")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
+            "appearance" => SettingsTab::Appearance,
+            "typography" => SettingsTab::Typography,
+            "appimages" => SettingsTab::AppImages,
+            "about" => SettingsTab::About,
+            _ => SettingsTab::Appearance,
+        };
 
         let mut shell = Self {
             config,
@@ -162,8 +224,11 @@ impl VeyraShell {
             resolved_ui_font,
             resolved_mono_font,
             palette,
-            active_section: NavSection::Overview,
-            status_message: "Loading system inventory…".to_string(),
+            active_section: initial_section,
+            settings_tab: initial_settings_tab,
+            sidebar_collapsed: false,
+            status_message: "Ready".to_string(),
+            username,
             telemetry_snapshot: SystemSnapshot::default(),
             history: TelemetryHistory::default(),
             proc_sort: ProcessSort::Cpu,
@@ -191,7 +256,8 @@ impl VeyraShell {
             bluetooth: BluetoothSnapshot::default(),
             devices: DevicesSnapshot::default(),
             cleanup_targets: Vec::new(),
-            command_palette_open: false,
+            command_palette_open: std::env::var("VEYRA_OPEN_PALETTE").is_ok(),
+            palette_anim_epoch: 0,
             command_drawer: CommandDrawerState::default(),
             palette_input,
             appimage_search,
@@ -259,9 +325,15 @@ impl VeyraShell {
         cx.notify();
     }
 
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.command_palette_open = !self.command_palette_open;
         if self.command_palette_open {
+            self.palette_anim_epoch = self.palette_anim_epoch.wrapping_add(1);
             self.palette_input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
                 inp.focus(window, cx);
@@ -325,7 +397,7 @@ impl VeyraShell {
         } else {
             ThemePreference::Dark
         };
-        self.status_message = format!("Switched to {}", self.config.appearance.theme.label());
+        self.status_message = format!("Theme changed to {}", self.config.appearance.theme.label());
         self.reapply_appearance(window, cx);
     }
 
@@ -336,18 +408,20 @@ impl VeyraShell {
         cx: &mut Context<Self>,
     ) {
         self.config.appearance.theme = pref;
-        self.status_message = format!("Theme: {}", pref.label());
+        self.status_message = "Changes apply immediately".to_string();
         self.reapply_appearance(window, cx);
     }
 
     pub fn set_accent(&mut self, acc: AccentPreset, window: &mut Window, cx: &mut Context<Self>) {
         self.config.appearance.accent = acc;
+        self.status_message = format!("Accent set to {}", acc.label());
         self.reapply_appearance(window, cx);
     }
 
     pub fn set_density(&mut self, dens: UiDensity, cx: &mut Context<Self>) {
         self.config.appearance.density = dens;
         let _ = self.config.save();
+        self.status_message = "Changes apply immediately".to_string();
         cx.notify();
     }
 
@@ -368,13 +442,13 @@ impl VeyraShell {
 
     pub fn set_ui_font(&mut self, font: String, window: &mut Window, cx: &mut Context<Self>) {
         self.config.appearance.ui_font = font.clone();
-        self.status_message = format!("UI font set to {font}");
+        self.status_message = format!("UI font: {font}");
         self.reapply_appearance(window, cx);
     }
 
     pub fn set_mono_font(&mut self, font: String, window: &mut Window, cx: &mut Context<Self>) {
         self.config.appearance.mono_font = font.clone();
-        self.status_message = format!("Monospace font set to {font}");
+        self.status_message = format!("Monospace font: {font}");
         self.reapply_appearance(window, cx);
     }
 
@@ -396,7 +470,7 @@ impl VeyraShell {
                 {
                     shell.selected_appimage_id = Some(first.id.clone());
                 }
-                shell.status_message = format!("Indexed {total} AppImage(s) ({inbox} in Inbox)");
+                shell.status_message = format!("{total} AppImages indexed ({inbox} in inbox)");
                 cx.notify();
             });
         })
@@ -443,7 +517,7 @@ impl VeyraShell {
     pub fn integrate_appimage(&mut self, item: AppImageItem, cx: &mut Context<Self>) {
         let cfg = self.config.appimages.clone();
         let name = item.display_name.clone();
-        self.status_message = format!("Integrating {name} into desktop menu…");
+        self.status_message = format!("Integrating {name}…");
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -454,8 +528,7 @@ impl VeyraShell {
             let _ = this.update(cx, |shell, cx| {
                 match res {
                     Ok(dest) => {
-                        shell.status_message =
-                            format!("Integrated {name} → {}", dest.display());
+                        shell.status_message = format!("Integrated {name} → {}", dest.display());
                         shell.rescan_appimages(cx);
                     }
                     Err(e) => shell.status_message = format!("Integration failed: {e}"),
@@ -478,10 +551,10 @@ impl VeyraShell {
                 match res {
                     Ok(()) => {
                         shell.selected_appimage_id = None;
-                        shell.status_message = format!("Uninstalled {name} cleanly.");
+                        shell.status_message = format!("Removed {name}");
                         shell.rescan_appimages(cx);
                     }
-                    Err(e) => shell.status_message = format!("Uninstall failed: {e}"),
+                    Err(e) => shell.status_message = format!("Remove failed: {e}"),
                 }
                 cx.notify();
             });
@@ -512,7 +585,7 @@ impl VeyraShell {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.status_message = format!(
-                    "Removed {} duplicate AppImage(s), freed {}.",
+                    "Removed {} duplicate(s), freed {}",
                     removed.0,
                     format_bytes(removed.1)
                 );
@@ -526,7 +599,7 @@ impl VeyraShell {
     pub fn check_single_appimage_update(&mut self, item: AppImageItem, cx: &mut Context<Self>) {
         let name = item.display_name.clone();
         let id = item.id.clone();
-        self.status_message = format!("Checking zsync / release updates for {name}…");
+        self.status_message = format!("Checking zsync metadata for {name}…");
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -541,7 +614,7 @@ impl VeyraShell {
                         shell.appimage_updates.insert(id, avail);
                     }
                     Err(err) => {
-                        shell.status_message = format!("Update check for {name} failed: {err}");
+                        shell.status_message = format!("{name}: {err}");
                     }
                 }
                 cx.notify();
@@ -559,7 +632,7 @@ impl VeyraShell {
         let keep_backup = self.config.appimages.keep_rollback_backup;
         let cfg = self.config.appimages.clone();
         let name = item.display_name.clone();
-        self.command_drawer.start(format!("Delta Update: {name}"));
+        self.command_drawer.start(format!("Delta update · {name}"));
         self.command_drawer
             .push_line(format!("Method: {}", avail.method.label()));
         cx.notify();
@@ -574,7 +647,6 @@ impl VeyraShell {
                 })
             });
 
-            // Stream progress updates to the drawer while the delta runs
             loop {
                 while let Ok(line) = rx.try_recv() {
                     let _ = this.update(cx, |shell, cx| {
@@ -594,7 +666,7 @@ impl VeyraShell {
                     Ok(stats) => {
                         let saved = stats.total_bytes.saturating_sub(stats.downloaded_bytes);
                         shell.command_drawer.push_line(format!(
-                            "✓ Complete ({}) — Downloaded {} / {} (Reused {:.1}%, saved {})",
+                            "Complete ({}) — Downloaded {} of {} (reused {:.1}%, saved {})",
                             stats.method.label(),
                             format_bytes(stats.downloaded_bytes),
                             format_bytes(stats.total_bytes),
@@ -607,19 +679,18 @@ impl VeyraShell {
                         let mut ov = mgr.store.get(&item.id);
                         ov.rollback_backup = stats.backup_path;
                         ov.last_delta_saved_bytes = Some(saved);
-                        ov.last_updated_at = Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+                        ov.last_updated_at =
+                            Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
                         mgr.store.upsert(item.id.clone(), ov);
                         let _ = mgr.store.save();
 
                         shell.appimage_updates.remove(&item.id);
-                        shell.status_message = format!(
-                            "Updated {name} — saved {} via delta!",
-                            format_bytes(saved)
-                        );
+                        shell.status_message =
+                            format!("Updated {name} — saved {} via zsync", format_bytes(saved));
                         shell.rescan_appimages(cx);
                     }
                     Err(e) => {
-                        shell.command_drawer.push_line(format!("✗ Error: {e}"));
+                        shell.command_drawer.push_line(format!("Error: {e}"));
                         shell.command_drawer.finish(1);
                         shell.status_message = format!("Delta update failed: {e}");
                     }
@@ -634,7 +705,7 @@ impl VeyraShell {
         let mut mgr = AppImageManager::new(self.config.appimages.clone());
         match mgr.rollback(&item) {
             Ok(()) => {
-                self.status_message = format!("Rolled back {} to previous binary.", item.display_name);
+                self.status_message = format!("Restored previous build of {}", item.display_name);
                 self.rescan_appimages(cx);
             }
             Err(e) => self.status_message = format!("Rollback failed: {e}"),
@@ -689,10 +760,7 @@ impl VeyraShell {
         } else {
             Some(update_url)
         };
-        ov.extra_args = args_raw
-            .split_whitespace()
-            .map(String::from)
-            .collect();
+        ov.extra_args = args_raw.split_whitespace().map(String::from).collect();
         ov.env_vars = env_raw
             .split_whitespace()
             .filter_map(|tok| {
@@ -703,7 +771,7 @@ impl VeyraShell {
 
         match mgr.apply_overrides(&item, ov) {
             Ok(()) => {
-                self.status_message = format!("Saved settings & updated .desktop for {}", item.display_name);
+                self.status_message = format!("Saved launcher settings for {}", item.display_name);
                 self.rescan_appimages(cx);
             }
             Err(e) => self.status_message = format!("Save failed: {e}"),
@@ -779,7 +847,7 @@ impl VeyraShell {
             return;
         }
         self.checking_updates = true;
-        self.status_message = "Checking updates across active package sources…".to_string();
+        self.status_message = "Checking updates…".to_string();
         cx.notify();
 
         let caps = self.capabilities.clone();
@@ -793,9 +861,9 @@ impl VeyraShell {
                 let count = updates.len();
                 shell.pending_updates = updates;
                 shell.status_message = if count == 0 {
-                    "All system packages are up to date.".to_string()
+                    "Up to date".to_string()
                 } else {
-                    format!("Found {count} pending package update(s).")
+                    format!("{count} update(s) available")
                 };
                 cx.notify();
             });
@@ -845,9 +913,9 @@ impl VeyraShell {
                     Ok(code) => {
                         shell.command_drawer.finish(code);
                         shell.status_message = if code == 0 {
-                            "Operation completed successfully.".to_string()
+                            "Operation finished".to_string()
                         } else {
-                            format!("Command exited with code {code}.")
+                            format!("Exited with status {code}")
                         };
                         shell.reload_packages(cx);
                         shell.trigger_check_updates(cx);
@@ -871,7 +939,7 @@ impl VeyraShell {
         args.extend(self.arch_orphans.clone());
         self.run_upgrade_action(
             UpgradeAction {
-                title: "Remove Orphaned Arch Packages".into(),
+                title: "Remove orphaned Arch packages".into(),
                 program: "pacman".into(),
                 args,
                 privileged: true,
@@ -890,7 +958,7 @@ impl VeyraShell {
         };
         self.status_message = match res {
             Ok(()) => format!(
-                "Sent {} to {name} (PID {pid})",
+                "Sent {} to {name} ({pid})",
                 if force { "SIGKILL" } else { "SIGTERM" }
             ),
             Err(e) => format!("Signal failed: {e}"),
@@ -914,13 +982,25 @@ impl VeyraShell {
                 shell.system_units = sys;
                 shell.user_units = usr;
                 shell.autostart_entries = auto;
+                if shell.selected_unit_name.is_none()
+                    && let Some(first) = shell.system_units.first()
+                {
+                    let name = first.name.clone();
+                    let scope = first.scope;
+                    shell.select_systemd_unit(name, scope, cx);
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    pub fn select_systemd_unit(&mut self, name: String, scope: ServiceScope, cx: &mut Context<Self>) {
+    pub fn select_systemd_unit(
+        &mut self,
+        name: String,
+        scope: ServiceScope,
+        cx: &mut Context<Self>,
+    ) {
         self.selected_unit_name = Some(name.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -945,7 +1025,7 @@ impl VeyraShell {
     ) {
         let uname = name.to_string();
         let act = action.to_string();
-        self.status_message = format!("Running systemctl {act} {uname}…");
+        self.status_message = format!("systemctl {act} {uname}…");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -975,7 +1055,7 @@ impl VeyraShell {
         match toggle_autostart(&entry, enable) {
             Ok(()) => {
                 self.status_message = format!(
-                    "{} autostart for {}",
+                    "{} {}",
                     if enable { "Enabled" } else { "Disabled" },
                     entry.name
                 );
@@ -1011,7 +1091,8 @@ impl VeyraShell {
             let _ = this.update(cx, |shell, cx| {
                 match res {
                     Ok(()) => {
-                        shell.status_message = format!("Wi-Fi turned {}", if next { "on" } else { "off" });
+                        shell.status_message =
+                            format!("Wi-Fi turned {}", if next { "on" } else { "off" });
                         shell.reload_connectivity(cx);
                     }
                     Err(e) => shell.status_message = format!("{e}"),
@@ -1033,7 +1114,7 @@ impl VeyraShell {
             let _ = this.update(cx, |shell, cx| {
                 match res {
                     Ok(()) => {
-                        shell.status_message = "Connected to Wi-Fi.".to_string();
+                        shell.status_message = "Connected to Wi-Fi".to_string();
                         shell.reload_connectivity(cx);
                     }
                     Err(e) => shell.status_message = format!("{e}"),
@@ -1082,9 +1163,9 @@ impl VeyraShell {
                 match res {
                     Ok(()) => {
                         shell.status_message = if connect {
-                            "Bluetooth device connected.".into()
+                            "Bluetooth device connected".into()
                         } else {
-                            "Bluetooth device disconnected.".into()
+                            "Bluetooth device disconnected".into()
                         };
                         shell.reload_connectivity(cx);
                     }
@@ -1184,6 +1265,15 @@ impl VeyraShell {
         .detach();
     }
 
+    pub fn open_folder(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let target = path.to_string_lossy().to_string();
+        match spawn_detached("xdg-open", &[target], &[]) {
+            Ok(()) => self.status_message = format!("Opened {}", path.display()),
+            Err(e) => self.status_message = format!("Could not open folder: {e}"),
+        }
+        cx.notify();
+    }
+
     // ---------- Command Palette (Ctrl+K) ----------
 
     fn build_palette_commands(&self) -> Vec<PaletteCommand> {
@@ -1191,56 +1281,56 @@ impl VeyraShell {
             PaletteCommand {
                 id: "nav-overview".into(),
                 title: "Go to Overview".into(),
-                subtitle: "Dashboard, live sparklines, quick controls".into(),
-                shortcut: Some("Ctrl+1"),
+                subtitle: "System identity, telemetry, quick controls".into(),
+                shortcut: Some(("Ctrl", "1")),
                 icon: IconName::LayoutDashboard,
                 action: CommandAction::Navigate(NavSection::Overview),
             },
             PaletteCommand {
                 id: "nav-appimages".into(),
-                title: "Go to AppImages Hub".into(),
-                subtitle: "Organize, integrate & zsync delta-update AppImages".into(),
-                shortcut: Some("Ctrl+2"),
+                title: "Go to AppImages".into(),
+                subtitle: "Organize, integrate & delta-update with zsync".into(),
+                shortcut: Some(("Ctrl", "2")),
                 icon: IconName::Inbox,
                 action: CommandAction::Navigate(NavSection::AppImages),
             },
             PaletteCommand {
                 id: "nav-apps".into(),
-                title: "Go to Applications & Packages".into(),
+                title: "Go to Applications".into(),
                 subtitle: "Browse Pacman, AUR, Flatpak, Snap, APT, DNF".into(),
-                shortcut: Some("Ctrl+3"),
+                shortcut: Some(("Ctrl", "3")),
                 icon: IconName::FolderOpen,
                 action: CommandAction::Navigate(NavSection::Applications),
             },
             PaletteCommand {
                 id: "nav-updates".into(),
-                title: "Go to Update Center".into(),
-                subtitle: "Inspect and run pending upgrades".into(),
-                shortcut: Some("Ctrl+4"),
+                title: "Go to Updates".into(),
+                subtitle: "Inspect and install pending updates".into(),
+                shortcut: Some(("Ctrl", "4")),
                 icon: IconName::RotateCw,
                 action: CommandAction::Navigate(NavSection::Updates),
             },
             PaletteCommand {
                 id: "nav-monitor".into(),
-                title: "Go to System Monitor".into(),
-                subtitle: "CPU, RAM, GPU, sensors, and process manager".into(),
-                shortcut: Some("Ctrl+5"),
+                title: "Go to Monitor".into(),
+                subtitle: "CPU, memory, GPU, thermals, processes".into(),
+                shortcut: Some(("Ctrl", "5")),
                 icon: IconName::Cpu,
                 action: CommandAction::Navigate(NavSection::Monitor),
             },
             PaletteCommand {
                 id: "nav-services".into(),
-                title: "Go to Services & Startup".into(),
-                subtitle: "Systemd units, journalctl logs, and autostart".into(),
-                shortcut: Some("Ctrl+6"),
+                title: "Go to Services".into(),
+                subtitle: "Systemd units, journalctl logs, autostart".into(),
+                shortcut: Some(("Ctrl", "6")),
                 icon: IconName::SquareTerminal,
                 action: CommandAction::Navigate(NavSection::Services),
             },
             PaletteCommand {
                 id: "nav-conn".into(),
                 title: "Go to Connectivity".into(),
-                subtitle: "Wi-Fi, NetworkManager, listening sockets, Bluetooth".into(),
-                shortcut: Some("Ctrl+7"),
+                subtitle: "Wi-Fi, NetworkManager, open sockets, Bluetooth".into(),
+                shortcut: Some(("Ctrl", "7")),
                 icon: IconName::Network,
                 action: CommandAction::Navigate(NavSection::Connectivity),
             },
@@ -1248,37 +1338,37 @@ impl VeyraShell {
                 id: "nav-dev".into(),
                 title: "Go to Devices & Power".into(),
                 subtitle: "PipeWire audio, displays, brightness, battery".into(),
-                shortcut: Some("Ctrl+8"),
+                shortcut: Some(("Ctrl", "8")),
                 icon: IconName::BatteryCharging,
                 action: CommandAction::Navigate(NavSection::DevicesPower),
             },
             PaletteCommand {
                 id: "nav-storage".into(),
                 title: "Go to Storage & Clean".into(),
-                subtitle: "Disks, caches, orphans, and cleaner".into(),
-                shortcut: Some("Ctrl+9"),
+                subtitle: "Disks, caches, orphans, cleanup".into(),
+                shortcut: Some(("Ctrl", "9")),
                 icon: IconName::HardDrive,
                 action: CommandAction::Navigate(NavSection::StorageCleaner),
             },
             PaletteCommand {
                 id: "nav-settings".into(),
-                title: "Open Appearance & Font Settings".into(),
-                subtitle: "Switch Obsidian Dark / Light theme, accents, Google Sans".into(),
-                shortcut: Some("Ctrl+,"),
+                title: "Open Settings".into(),
+                subtitle: "Theme, accent, translucency, Google Sans & system fonts".into(),
+                shortcut: Some(("Ctrl", ",")),
                 icon: IconName::Settings,
                 action: CommandAction::Navigate(NavSection::Settings),
             },
             PaletteCommand {
                 id: "act-theme".into(),
-                title: "Toggle Dark / Light Theme".into(),
-                subtitle: "Instant switch between Obsidian Dark and Paper Light".into(),
+                title: "Toggle Obsidian Dark / Paper Light".into(),
+                subtitle: "Switch color theme immediately".into(),
                 shortcut: None,
                 icon: IconName::Moon,
                 action: CommandAction::ToggleTheme,
             },
             PaletteCommand {
                 id: "act-check-upd".into(),
-                title: "Check All System Updates".into(),
+                title: "Check all updates".into(),
                 subtitle: "Poll official repos, AUR, Flatpak, and Snap".into(),
                 shortcut: None,
                 icon: IconName::RotateCw,
@@ -1286,23 +1376,23 @@ impl VeyraShell {
             },
             PaletteCommand {
                 id: "act-rescan-ai".into(),
-                title: "Rescan AppImage Folders".into(),
-                subtitle: "Detect new AppImages and duplicate copies".into(),
+                title: "Scan AppImage folders".into(),
+                subtitle: "Discover new AppImages and duplicate copies".into(),
                 shortcut: None,
                 icon: IconName::RefreshCw,
                 action: CommandAction::RescanAppImages,
             },
             PaletteCommand {
                 id: "act-wifi".into(),
-                title: "Toggle Wi-Fi Radio".into(),
-                subtitle: "Enable or disable Wi-Fi via NetworkManager".into(),
+                title: "Toggle Wi-Fi".into(),
+                subtitle: "Enable or disable wireless radio".into(),
                 shortcut: None,
                 icon: IconName::Network,
                 action: CommandAction::ToggleWifi,
             },
             PaletteCommand {
                 id: "act-bt".into(),
-                title: "Toggle Bluetooth Power".into(),
+                title: "Toggle Bluetooth".into(),
                 subtitle: "Power Bluetooth adapter on or off".into(),
                 shortcut: None,
                 icon: IconName::Globe,
@@ -1310,19 +1400,19 @@ impl VeyraShell {
             },
             PaletteCommand {
                 id: "act-mute".into(),
-                title: "Toggle Audio Mute".into(),
-                subtitle: "Mute or unmute default PipeWire output".into(),
+                title: "Toggle audio mute".into(),
+                subtitle: "Mute or unmute PipeWire output".into(),
                 shortcut: None,
                 icon: IconName::Mic,
                 action: CommandAction::ToggleMute,
             },
         ];
 
-        for ai in self.appimage_report.items.iter().take(20) {
+        for ai in self.appimage_report.items.iter().take(24) {
             cmds.push(PaletteCommand {
                 id: format!("launch-ai-{}", ai.id),
                 title: format!("Launch {}", ai.display_name),
-                subtitle: format!("AppImage · {}", ai.path.display()),
+                subtitle: ai.path.to_string_lossy().to_string(),
                 shortcut: None,
                 icon: IconName::Play,
                 action: CommandAction::LaunchAppImage(ai.id.clone()),
@@ -1355,327 +1445,360 @@ impl VeyraShell {
             CommandAction::ToggleBluetooth => self.toggle_bluetooth(cx),
             CommandAction::ToggleMute => self.toggle_audio_mute(cx),
             CommandAction::LaunchAppImage(id) => {
-                if let Some(item) = self.appimage_report.items.iter().find(|i| i.id == id).cloned() {
+                if let Some(item) = self
+                    .appimage_report
+                    .items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .cloned()
+                {
                     self.launch_appimage(&item, cx);
                 }
             }
         }
     }
 
-    // ---------- Layout Pieces ----------
+    // ---------- Unified Full-Width Lycoris-Caliber Chrome ----------
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_unified_topbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &self.palette;
-        let mono = SharedString::from(self.resolved_mono_font.clone());
+        let sidebar_w = if self.sidebar_collapsed { 52.0 } else { 224.0 };
+        let left_min_w = if self.sidebar_collapsed { 290.0 } else { 456.0 };
 
-        let nav_row = |section: NavSection, badge: Option<(String, Hsla, Hsla)>, cx: &mut Context<Self>| {
-            let active = self.active_section == section;
-            div()
-                .id(SharedString::from(format!("nav-{}", section.title())))
-                .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(7.0))
-                .bg(if active {
-                    p.surface_active
-                } else {
-                    hsla(0., 0., 0., 0.)
-                })
-                .hover(|s| s.bg(p.surface_hover))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate(section, cx);
-                }))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            h_flex()
-                                .gap(px(9.0))
-                                .items_center()
-                                .child(
-                                    Icon::new(section.icon())
-                                        .size(px(15.0))
-                                        .text_color(if active {
-                                            p.text_primary
-                                        } else {
-                                            p.text_muted
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(if active {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(if active {
-                                            p.text_primary
-                                        } else {
-                                            p.text_secondary
-                                        })
-                                        .child(section.title()),
-                                ),
-                        )
-                        .when_some(badge, |el, (txt, bg, fg)| el.child(pill(txt, bg, fg))),
-                )
-        };
-
-        let ai_badge = if self.appimage_report.inbox_count > 0 {
-            Some((
-                format!("{} new", self.appimage_report.inbox_count),
-                p.warning_soft,
-                p.warning,
-            ))
-        } else if !self.appimage_report.items.is_empty() {
-            Some((
-                self.appimage_report.items.len().to_string(),
-                p.surface_elevated,
-                p.text_muted,
-            ))
-        } else {
-            None
-        };
-
-        let upd_badge = if !self.pending_updates.is_empty() {
-            Some((
-                self.pending_updates.len().to_string(),
-                p.accent_soft,
-                p.accent,
-            ))
-        } else {
-            None
-        };
-
-        v_flex()
-            .w(px(222.0))
-            .h_full()
-            .flex_shrink_0()
-            .bg(p.sidebar_bg)
-            .border_r_1()
-            .border_color(p.border_subtle)
-            .justify_between()
-            .child(
-                v_flex()
-                    .w_full()
-                    .p(px(12.0))
-                    .gap(px(14.0))
-                    // Brand header
-                    .child(
-                        h_flex()
-                            .px(px(6.0))
-                            .py(px(4.0))
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .size(px(22.0))
-                                            .rounded(px(6.0))
-                                            .bg(p.accent_soft)
-                                            .border_1()
-                                            .border_color(p.border_strong)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(p.accent)
-                                                    .child("V"),
-                                            ),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.text_primary)
-                                                    .child("Veyra"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.text_muted)
-                                                    .child(self.distro.name.clone()),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    // Software Group
-                    .child(
-                        v_flex()
-                            .gap(px(3.0))
-                            .child(div().px(px(10.0)).pb(px(3.0)).child(section_eyebrow("SOFTWARE", p)))
-                            .child(nav_row(NavSection::AppImages, ai_badge, cx))
-                            .child(nav_row(NavSection::Applications, None, cx))
-                            .child(nav_row(NavSection::Updates, upd_badge, cx)),
-                    )
-                    // System Group
-                    .child(
-                        v_flex()
-                            .gap(px(3.0))
-                            .child(div().px(px(10.0)).pb(px(3.0)).child(section_eyebrow("SYSTEM", p)))
-                            .child(nav_row(NavSection::Overview, None, cx))
-                            .child(nav_row(NavSection::Monitor, None, cx))
-                            .child(nav_row(NavSection::Services, None, cx)),
-                    )
-                    // Hardware Group
-                    .child(
-                        v_flex()
-                            .gap(px(3.0))
-                            .child(div().px(px(10.0)).pb(px(3.0)).child(section_eyebrow("HARDWARE", p)))
-                            .child(nav_row(NavSection::Connectivity, None, cx))
-                            .child(nav_row(NavSection::DevicesPower, None, cx))
-                            .child(nav_row(NavSection::StorageCleaner, None, cx)),
-                    ),
-            )
-            // Bottom Settings & Mini Telemetry
-            .child(
-                v_flex()
-                    .w_full()
-                    .p(px(12.0))
-                    .gap(px(8.0))
-                    .border_t_1()
-                    .border_color(p.border_subtle)
-                    .child(nav_row(NavSection::Settings, None, cx))
-                    .child(
-                        h_flex()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(p.surface)
-                            .border_1()
-                            .border_color(p.border_subtle)
-                            .justify_between()
-                            .text_xs()
-                            .font_family(mono)
-                            .text_color(p.text_muted)
-                            .child(format!("CPU {:.0}%", self.telemetry_snapshot.cpu_usage))
-                            .child(format!("RAM {:.0}%", self.telemetry_snapshot.memory_percent())),
-                    ),
-            )
-    }
-
-    fn render_topbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &self.palette;
         h_flex()
             .w_full()
-            .h(px(46.0))
-            .px(px(16.0))
-            .bg(p.topbar_bg)
+            .h(px(40.0))
+            .bg(p.bg_chrome)
             .border_b_1()
-            .border_color(p.border_subtle)
-            .justify_between()
+            .border_color(p.hairline)
             .items_center()
             .flex_shrink_0()
-            // Left: Active section title + subtitle
+            // Left identity zone (clean Lycoris-style pure typography — no icon!) + ghost actions.
+            // Equal flex_1() on left and right keeps the center search pill mathematically dead-center
+            // on 1280px & 1920px without any absolute overlay blocking pointer events.
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w_0()
-                    .gap(px(10.0))
+                    .min_w(px(left_min_w))
+                    .h_full()
                     .items_center()
-                    .overflow_hidden()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_primary)
+                            .id("tb-brand")
+                            .w(px(sidebar_w))
+                            .h_full()
+                            .px(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
                             .flex_shrink_0()
-                            .child(self.active_section.title()),
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.bg_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate(NavSection::Overview, cx);
+                            }))
+                            .child(if self.sidebar_collapsed {
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text_primary)
+                                    .child("V")
+                                    .into_any_element()
+                            } else {
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text_primary)
+                                            .child("Veyra"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.text_faint)
+                                            .child("/"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .text_color(p.text_secondary)
+                                            .truncate()
+                                            .child(self.distro.id.clone()),
+                                    )
+                                    .into_any_element()
+                            }),
                     )
+                    // Contextual borderless ghost toolbar actions
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .truncate()
-                            .child(self.active_section.subtitle()),
+                        h_flex()
+                            .px(px(8.0))
+                            .gap(px(2.0))
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(
+                                veyra_btn(
+                                    "tb-check-upd",
+                                    if self.checking_updates {
+                                        "Checking…"
+                                    } else {
+                                        "Check updates"
+                                    },
+                                    Some(IconName::RotateCw),
+                                    BtnTone::Ghost,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trigger_check_updates(cx);
+                                })),
+                            )
+                            .child(
+                                veyra_btn(
+                                    "tb-scan-ai",
+                                    "Scan AppImages",
+                                    Some(IconName::Inbox),
+                                    BtnTone::Ghost,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.rescan_appimages(cx);
+                                    this.navigate(NavSection::AppImages, cx);
+                                })),
+                            ),
                     ),
             )
-            // Center: Lycoris-style Command Palette trigger pill
+            // Dead-center command palette trigger pill (zero pointer blocking!)
             .child(
                 div()
                     .id("topbar-cmd-palette")
-                    .w(px(260.0))
+                    .w(px(320.0))
                     .flex_shrink_0()
-                    .mx(px(10.0))
+                    .h(px(27.0))
                     .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded(px(7.0))
-                    .bg(p.surface)
+                    .rounded(px(6.0))
+                    .bg(p.bg_input)
                     .border_1()
-                    .border_color(p.border_subtle)
-                    .hover(|s| s.bg(p.surface_hover).border_color(p.border_strong))
+                    .border_color(p.border_control)
+                    .text_color(p.text_muted)
+                    .hover(|s| {
+                        s.bg(p.bg_control)
+                            .border_color(p.border_control_hover)
+                            .text_color(p.text_secondary)
+                    })
+                    .active(|s| s.bg(p.bg_control_active))
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_command_palette(window, cx);
                     }))
                     .child(
                         h_flex()
-                            .w_full()
-                            .justify_between()
+                            .gap(px(7.0))
                             .items_center()
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(Icon::new(IconName::Search).size(px(13.0)).text_color(p.text_muted))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.text_muted)
-                                            .child("Search or run a command…"),
-                                    ),
-                            )
-                            .child(keycap("Ctrl K", p)),
-                    ),
+                            .child(Icon::new(IconName::Search).size(px(13.0)))
+                            .child(div().text_xs().child("Search or run a command")),
+                    )
+                    .child(keycap_pair("Ctrl", "K", p)),
             )
-            // Right: Quick actions
+            // Right minimal icon actions (equal flex_1 balances left zone for true centering)
             .child(
                 h_flex()
-                    .gap(px(6.0))
+                    .flex_1()
+                    .min_w(px(76.0))
+                    .justify_end()
+                    .px(px(10.0))
+                    .gap(px(2.0))
                     .items_center()
                     .child(
-                        Button::new("tb-refresh")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_active(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("tb-theme")
-                            .xsmall()
-                            .ghost()
-                            .icon(if p.is_dark {
+                        veyra_icon_btn(
+                            "tb-theme",
+                            if p.is_dark {
                                 IconName::Sun
                             } else {
                                 IconName::Moon
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_dark_light(window, cx);
-                            })),
+                            },
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_dark_light(window, cx);
+                        })),
                     )
                     .child(
-                        Button::new("tb-drawer")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::SquareTerminal)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.command_drawer.open = !this.command_drawer.open;
-                                cx.notify();
-                            })),
+                        veyra_icon_btn(
+                            "tb-drawer",
+                            IconName::SquareTerminal,
+                            self.command_drawer.open || self.command_drawer.running,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.command_drawer.open = !this.command_drawer.open;
+                            cx.notify();
+                        })),
                     ),
+            )
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = &self.palette;
+        let collapsed = self.sidebar_collapsed;
+
+        let nav_row = |section: NavSection, count: Option<usize>, cx: &mut Context<Self>| {
+            let active = self.active_section == section;
+            let row_bg = if active {
+                p.bg_selected
+            } else {
+                hsla(0., 0., 0., 0.)
+            };
+            let hover_bg = if active { p.bg_selected } else { p.bg_hover };
+            let icon_fg = if active { p.text_primary } else { p.text_muted };
+            let text_fg = if active {
+                p.text_primary
+            } else {
+                p.text_secondary
+            };
+
+            div()
+                .id(SharedString::from(format!("nav-{}", section.title())))
+                .w_full()
+                .h(px(28.0))
+                .px(px(9.0))
+                .rounded(px(6.0))
+                .bg(row_bg)
+                .border_1()
+                .border_color(if active {
+                    p.hairline
+                } else {
+                    hsla(0., 0., 0., 0.)
+                })
+                .text_color(text_fg)
+                .hover(move |s| s.bg(hover_bg).text_color(p.text_primary))
+                .active(move |s| s.bg(p.bg_selected))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .when(collapsed, |d| d.justify_center())
+                .when(!collapsed, |d| d.justify_between())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.navigate(section, cx);
+                }))
+                .child(
+                    h_flex()
+                        .gap(px(9.0))
+                        .items_center()
+                        .child(Icon::new(section.icon()).size(px(14.0)).text_color(icon_fg))
+                        .when(!collapsed, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(if active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(section.title()),
+                            )
+                        }),
+                )
+                .when(!collapsed, |el| {
+                    el.when_some(count.filter(|&c| c > 0), |e, c| {
+                        e.child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child(c.to_string()),
+                        )
+                    })
+                })
+        };
+
+        let group_label = |label: &'static str| {
+            div()
+                .px(px(9.0))
+                .pt(px(14.0))
+                .pb(px(4.0))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text_muted)
+                .child(label)
+        };
+
+        let ai_count = Some(self.appimage_report.items.len());
+        let app_count = if self.packages.gui_app_count > 0 {
+            Some(self.packages.gui_app_count)
+        } else {
+            None
+        };
+        let upd_count = Some(self.pending_updates.len());
+
+        v_flex()
+            .w(px(if collapsed { 52.0 } else { 224.0 }))
+            .h_full()
+            .flex_shrink_0()
+            .bg(p.bg_chrome)
+            .border_r_1()
+            .border_color(p.hairline)
+            .justify_between()
+            .child(
+                v_flex()
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(10.0))
+                    .gap(px(2.0))
+                    // Top primary items (just like Lycoris Inbox / Search)
+                    .child(nav_row(NavSection::Overview, None, cx))
+                    .child(nav_row(NavSection::Updates, upd_count, cx))
+                    // Software group
+                    .when(!collapsed, |el| el.child(group_label("Software")))
+                    .child(nav_row(NavSection::AppImages, ai_count, cx))
+                    .child(nav_row(NavSection::Applications, app_count, cx))
+                    // System group
+                    .when(!collapsed, |el| el.child(group_label("System")))
+                    .child(nav_row(NavSection::Monitor, None, cx))
+                    .child(nav_row(NavSection::Services, None, cx))
+                    .child(nav_row(NavSection::StorageCleaner, None, cx))
+                    // Hardware group
+                    .when(!collapsed, |el| el.child(group_label("Hardware")))
+                    .child(nav_row(NavSection::Connectivity, None, cx))
+                    .child(nav_row(NavSection::DevicesPower, None, cx)),
+            )
+            // Bottom Settings + quiet user/distro line (exact Lycoris bottom chrome)
+            .child(
+                v_flex()
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(10.0))
+                    .gap(px(4.0))
+                    .child(nav_row(NavSection::Settings, None, cx))
+                    .when(!collapsed, |el| {
+                        el.child(
+                            h_flex()
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .gap(px(7.0))
+                                .items_center()
+                                .child(status_dot(p.accent))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_secondary)
+                                        .child(self.username.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .truncate()
+                                        .child(self.distro.name.clone()),
+                                ),
+                        )
+                    }),
             )
     }
 
@@ -1684,14 +1807,14 @@ impl VeyraShell {
         let mono = SharedString::from(self.resolved_mono_font.clone());
         let dr = &self.command_drawer;
 
-        let status_pill = if dr.running {
-            pill("Running…", p.accent_soft, p.accent)
+        let badge = if dr.running {
+            tag("Running", p.accent_wash, p.accent)
         } else if dr.exit_code == Some(0) {
-            pill("Success", p.success_soft, p.success)
+            tag("Done", p.success_wash, p.success)
         } else if let Some(code) = dr.exit_code {
-            pill(format!("Exit {code}"), p.danger_soft, p.danger)
+            tag(format!("Exit {code}"), p.danger_wash, p.danger)
         } else {
-            pill("Idle", p.surface_active, p.text_muted)
+            tag("Idle", p.bg_selected, p.text_muted)
         };
 
         let mut log_col = v_flex().w_full().gap(px(2.0));
@@ -1708,12 +1831,13 @@ impl VeyraShell {
 
         v_flex()
             .w_full()
-            .h(px(195.0))
+            .h(px(184.0))
             .flex_shrink_0()
-            .bg(p.sidebar_bg)
+            .bg(p.bg_secondary)
             .border_t_1()
-            .border_color(p.border_strong)
-            .p(px(10.0))
+            .border_color(p.hairline)
+            .px(px(16.0))
+            .py(px(10.0))
             .gap(px(8.0))
             .child(
                 h_flex()
@@ -1724,40 +1848,38 @@ impl VeyraShell {
                         h_flex()
                             .gap(px(8.0))
                             .items_center()
-                            .child(Icon::new(IconName::SquareTerminal).size(px(14.0)).text_color(p.text_muted))
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text_primary)
                                     .child(if dr.title.is_empty() {
-                                        "Task Output".to_string()
+                                        "Task output".to_string()
                                     } else {
                                         dr.title.clone()
                                     }),
                             )
-                            .child(status_pill),
+                            .child(badge),
                     )
                     .child(
-                        Button::new("drawer-close")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        veyra_icon_btn("drawer-close", IconName::Close, false, p).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.command_drawer.open = false;
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     ),
             )
             .child(
                 div()
                     .flex_1()
                     .w_full()
-                    .p(px(8.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
                     .rounded(px(6.0))
-                    .bg(p.input_bg)
+                    .bg(p.bg_input)
                     .border_1()
-                    .border_color(p.border_subtle)
+                    .border_color(p.hairline)
                     .overflow_hidden()
                     .child(log_col),
             )
@@ -1768,17 +1890,33 @@ impl VeyraShell {
         h_flex()
             .w_full()
             .h(px(28.0))
-            .px(px(14.0))
-            .bg(p.topbar_bg)
+            .px(px(10.0))
+            .bg(p.bg_chrome)
             .border_t_1()
-            .border_color(p.border_subtle)
+            .border_color(p.hairline)
             .justify_between()
             .items_center()
             .flex_shrink_0()
             .child(
                 h_flex()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .items_center()
+                    .child(
+                        div()
+                            .id("sb-toggle-sidebar")
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(p.text_muted)
+                            .hover(|s| s.bg(p.bg_hover).text_color(p.text_primary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_sidebar(cx);
+                            }))
+                            .child(Icon::new(IconName::PanelLeft).size(px(13.0))),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -1790,25 +1928,44 @@ impl VeyraShell {
                             .text_xs()
                             .text_color(p.text_muted)
                             .child(format!(
-                                "{} · {}",
-                                self.distro.session.label(),
-                                self.capabilities.active_package_backends().join(" · ")
+                                "CPU {:.0}%  ·  RAM {:.0}%",
+                                self.telemetry_snapshot.cpu_usage,
+                                self.telemetry_snapshot.memory_percent()
                             )),
                     ),
             )
             .child(
                 h_flex()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .items_center()
                     .child(
                         div()
-                            .text_xs()
+                            .id("sb-refresh")
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
                             .text_color(p.text_muted)
-                            .child(format!("Font: {}", self.resolved_ui_font)),
+                            .hover(|s| s.bg(p.bg_hover).text_color(p.text_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_active(cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(5.0))
+                                    .items_center()
+                                    .child(keycap_pair("Ctrl", "R", p))
+                                    .child(div().text_xs().child("Refresh")),
+                            ),
                     )
                     .child(
                         div()
                             .id("sb-cmd")
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_color(p.text_muted)
+                            .hover(|s| s.bg(p.bg_hover).text_color(p.text_primary))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_command_palette(window, cx);
@@ -1817,8 +1974,8 @@ impl VeyraShell {
                                 h_flex()
                                     .gap(px(5.0))
                                     .items_center()
-                                    .child(keycap("Ctrl K", p))
-                                    .child(div().text_xs().text_color(p.text_muted).child("Commands")),
+                                    .child(keycap_pair("Ctrl", "K", p))
+                                    .child(div().text_xs().child("Commands")),
                             ),
                     ),
             )
@@ -1845,52 +2002,93 @@ impl VeyraShell {
                 div()
                     .id(SharedString::from(format!("pal-{}", cmd.id)))
                     .w_full()
+                    .h(px(38.0))
                     .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(7.0))
-                    .hover(|s| s.bg(p.surface_hover))
+                    .rounded(px(6.0))
+                    .hover(|s| s.bg(p.bg_hover))
+                    .active(|s| s.bg(p.bg_selected))
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.execute_palette_action(act.clone(), window, cx);
                     }))
                     .child(
                         h_flex()
-                            .w_full()
-                            .justify_between()
+                            .gap(px(10.0))
                             .items_center()
+                            .min_w_0()
+                            .child(Icon::new(cmd.icon).size(px(14.0)).text_color(p.text_muted))
                             .child(
                                 h_flex()
-                                    .gap(px(10.0))
+                                    .gap(px(8.0))
                                     .items_center()
-                                    .child(Icon::new(cmd.icon).size(px(14.0)).text_color(p.accent))
+                                    .min_w_0()
                                     .child(
-                                        v_flex()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.text_primary)
-                                                    .child(cmd.title),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.text_muted)
-                                                    .child(cmd.subtitle),
-                                            ),
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text_primary)
+                                            .child(cmd.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.text_muted)
+                                            .truncate()
+                                            .child(cmd.subtitle),
                                     ),
-                            )
-                            .when_some(cmd.shortcut, |el, sc| el.child(keycap(sc, p))),
-                    ),
+                            ),
+                    )
+                    .when_some(cmd.shortcut, |el, (a, b)| el.child(keycap_pair(a, b, p))),
             );
         }
 
-        // Translucent backdrop + floating Obsidian modal
+        let card = div()
+            .id("palette-card")
+            .w(px(600.0))
+            .rounded(px(12.0))
+            .bg(p.bg_elevated)
+            .border_1()
+            .border_color(p.border_control_hover)
+            .shadow_lg()
+            .overflow_hidden()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                v_flex()
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(px(44.0))
+                            .px(px(14.0))
+                            .gap(px(10.0))
+                            .items_center()
+                            .border_b_1()
+                            .border_color(p.hairline)
+                            .child(Icon::new(IconName::Search).size(px(14.0)).text_color(p.text_muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.palette_input).appearance(false)),
+                            )
+                            .child(crate::widgets::keycap("Esc", p)),
+                    )
+                    .child(list),
+            )
+            .with_animation(
+                SharedString::from(format!("pal-anim-{}", self.palette_anim_epoch)),
+                Animation::new(DIALOG_OPEN).with_easing(ease_out),
+                |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 8.0)),
+            );
+
         div()
             .id("palette-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000088))
+            .bg(rgba(0x0000007A))
             .flex()
             .items_start()
             .justify_center()
@@ -1899,48 +2097,39 @@ impl VeyraShell {
                 this.command_palette_open = false;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .id("palette-card")
-                    .w(px(560.0))
-                    .rounded(px(12.0))
-                    .bg(p.surface_elevated)
-                    .border_1()
-                    .border_color(p.border_strong)
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .p(px(10.0))
-                                    .border_b_1()
-                                    .border_color(p.border_subtle)
-                                    .child(Input::new(&self.palette_input)),
-                            )
-                            .child(list),
-                    ),
-            )
+            .child(card)
     }
 }
 
 impl Render for VeyraShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let ui_font = SharedString::from(self.resolved_ui_font.clone());
 
+        // Split-pane views manage their own full-height scrolling columns seamlessly edge-to-edge!
+        let full_bleed = matches!(
+            self.active_section,
+            NavSection::AppImages
+                | NavSection::Applications
+                | NavSection::Services
+                | NavSection::Settings
+        );
+
         let active_view: AnyElement = match self.active_section {
             NavSection::Overview => views::overview::render_overview(self, cx).into_any_element(),
-            NavSection::AppImages => views::appimages::render_appimages(self, cx).into_any_element(),
+            NavSection::AppImages => {
+                views::appimages::render_appimages(self, window, cx).into_any_element()
+            }
             NavSection::Applications => {
-                views::packages::render_applications(self, cx).into_any_element()
+                views::packages::render_applications(self, window, cx).into_any_element()
             }
             NavSection::Updates => views::packages::render_updates(self, cx).into_any_element(),
-            NavSection::Monitor => views::monitor::render_monitor(self, cx).into_any_element(),
-            NavSection::Services => views::services::render_services(self, cx).into_any_element(),
+            NavSection::Monitor => {
+                views::monitor::render_monitor(self, window, cx).into_any_element()
+            }
+            NavSection::Services => {
+                views::services::render_services(self, window, cx).into_any_element()
+            }
             NavSection::Connectivity => {
                 views::connectivity::render_connectivity(self, cx).into_any_element()
             }
@@ -1948,7 +2137,9 @@ impl Render for VeyraShell {
             NavSection::StorageCleaner => {
                 views::storage::render_storage(self, cx).into_any_element()
             }
-            NavSection::Settings => views::settings::render_settings(self, cx).into_any_element(),
+            NavSection::Settings => {
+                views::settings::render_settings(self, window, cx).into_any_element()
+            }
         };
 
         div()
@@ -1967,6 +2158,9 @@ impl Render for VeyraShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
                 this.toggle_dark_light(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.toggle_sidebar(cx);
             }))
             .on_action(cx.listener(|this, _: &GoOverview, _, cx| {
                 this.navigate(NavSection::Overview, cx);
@@ -2000,15 +2194,19 @@ impl Render for VeyraShell {
             }))
             .relative()
             .size_full()
-            .bg(p.window_bg)
+            .bg(p.bg_canvas)
             .text_color(p.text_primary)
             .font_family(ui_font)
             .flex()
             .flex_col()
+            // Unified edge-to-edge top bar (just like Lycoris)
+            .child(self.render_unified_topbar(cx))
+            // Body: Sidebar + Active Canvas (+ optional live task drawer)
             .child(
                 h_flex()
                     .flex_1()
                     .w_full()
+                    .min_h_0()
                     .overflow_hidden()
                     .child(self.render_sidebar(cx))
                     .child(
@@ -2017,23 +2215,41 @@ impl Render for VeyraShell {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(self.render_topbar(cx))
-                            .child(
+                            .child(if full_bleed {
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .child(active_view)
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .id("veyra-scroll-canvas")
                                     .flex_1()
+                                    .min_h_0()
                                     .min_w_0()
                                     .w_full()
                                     .overflow_y_scroll()
-                                    .p(px(18.0))
-                                    .child(active_view),
-                            )
+                                    .px(px(36.0))
+                                    .py(px(32.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .justify_center()
+                                            .child(active_view),
+                                    )
+                                    .into_any_element()
+                            })
                             .when(self.command_drawer.open, |el| {
                                 el.child(self.render_command_drawer(cx))
                             }),
                     ),
             )
+            // Unified edge-to-edge bottom status bar
             .child(self.render_statusbar(cx))
+            // Floating animated Command Palette
             .when(self.command_palette_open, |el| {
                 el.child(self.render_command_palette(cx))
             })

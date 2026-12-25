@@ -12,6 +12,7 @@ actions!(
         CloseOverlay,
         RefreshActive,
         ToggleTheme,
+        ToggleSidebar,
         GoOverview,
         GoAppImages,
         GoApps,
@@ -43,8 +44,8 @@ impl NavSection {
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
-            Self::Monitor => "System Monitor",
-            Self::Services => "Services & Startup",
+            Self::Monitor => "Monitor",
+            Self::Services => "Services",
             Self::AppImages => "AppImages",
             Self::Applications => "Applications",
             Self::Updates => "Updates",
@@ -52,21 +53,6 @@ impl NavSection {
             Self::DevicesPower => "Devices & Power",
             Self::StorageCleaner => "Storage & Clean",
             Self::Settings => "Settings",
-        }
-    }
-
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            Self::Overview => "System health, live telemetry, and quick controls",
-            Self::Monitor => "Real-time hardware charts, sensors, and process control",
-            Self::Services => "Systemd units, live journal logs, and login autostart",
-            Self::AppImages => "Organize, integrate, and delta-update AppImages with zsync",
-            Self::Applications => "Cross-distro installed apps and packages by source",
-            Self::Updates => "Unified software updates across all detected repositories",
-            Self::Connectivity => "NetworkManager Wi-Fi, interfaces, ports, and Bluetooth",
-            Self::DevicesPower => "PipeWire audio, displays, brightness, and battery health",
-            Self::StorageCleaner => "Mounted partitions and safe cache / orphan cleanup",
-            Self::Settings => "Obsidian & Light themes, typography, fonts, and paths",
         }
     }
 
@@ -82,6 +68,35 @@ impl NavSection {
             Self::DevicesPower => IconName::BatteryCharging,
             Self::StorageCleaner => IconName::HardDrive,
             Self::Settings => IconName::Settings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Appearance,
+    Typography,
+    AppImages,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Appearance,
+        Self::Typography,
+        Self::AppImages,
+        Self::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Typography => "Typography",
+            Self::AppImages => "AppImages",
+            Self::About => "About",
         }
     }
 }
@@ -216,7 +231,7 @@ pub struct PaletteCommand {
     pub id: String,
     pub title: String,
     pub subtitle: String,
-    pub shortcut: Option<&'static str>,
+    pub shortcut: Option<(&'static str, &'static str)>,
     pub icon: IconName,
     pub action: CommandAction,
 }
@@ -240,15 +255,18 @@ impl PackageFilterMode {
     }
 }
 
-pub fn source_badge_tint(source: PackageSource, p: &veyra_theme::VeyraPalette) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
+pub fn source_badge_tint(
+    source: PackageSource,
+    p: &veyra_theme::VeyraPalette,
+) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
     match source {
-        PackageSource::PacmanOfficial => (p.info_soft, p.info),
-        PackageSource::ArchAur => (p.warning_soft, p.warning),
-        PackageSource::Flatpak => (p.accent_soft, p.accent),
-        PackageSource::Snap => (p.danger_soft, p.danger),
-        PackageSource::Apt => (p.warning_soft, p.warning),
-        PackageSource::Dnf => (p.info_soft, p.info),
-        PackageSource::Zypper => (p.success_soft, p.success),
-        PackageSource::LocalDesktop => (p.surface_active, p.text_secondary),
+        PackageSource::PacmanOfficial => (p.info_wash, p.info),
+        PackageSource::ArchAur => (p.warning_wash, p.warning),
+        PackageSource::Flatpak => (p.accent_wash, p.accent),
+        PackageSource::Snap => (p.danger_wash, p.danger),
+        PackageSource::Apt => (p.warning_wash, p.warning),
+        PackageSource::Dnf => (p.info_wash, p.info),
+        PackageSource::Zypper => (p.success_wash, p.success),
+        PackageSource::LocalDesktop => (p.bg_selected, p.text_secondary),
     }
 }

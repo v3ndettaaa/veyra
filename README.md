@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="assets/icons/veyra.svg" width="96" alt="Veyra icon" />
+</p>
+
 <h1>Veyra</h1>
 
 <p>
@@ -16,7 +20,13 @@
 <br />
 
 <p align="center">
-  <img src="docs/images/overview.png" alt="Veyra — Obsidian Dark Control Center Overview on Arch Linux + Hyprland" width="880" />
+  <img src="docs/images/overview.png" alt="Veyra — Obsidian Dark Overview on Arch Linux + Hyprland" width="880" />
+</p>
+
+<p align="center">
+  <img src="docs/images/appimages.png" alt="Veyra — AppImages Hub with zsync Binary Delta Updates" width="432" />
+  &nbsp;
+  <img src="docs/images/settings.png" alt="Veyra — Two-Pane Appearance & Typography Settings" width="432" />
 </p>
 
 > *Quiet Obsidian glass aesthetic, 120 FPS Vulkan rendering, keyboard-first `Ctrl+K` navigation, and true binary-delta (`zsync`) AppImage updates — all in one native Linux desktop app.*

@@ -116,15 +116,53 @@ fn parse_fc_list(args: &[&str]) -> Vec<String> {
         return Vec::new();
     }
 
+    const STYLE_SUFFIXES: &[&str] = &[
+        " Thin",
+        " ExtraLight",
+        " UltraLight",
+        " Light",
+        " SemiLight",
+        " Regular",
+        " Medium",
+        " SemiBold",
+        " DemiBold",
+        " Bold",
+        " ExtraBold",
+        " UltraBold",
+        " Black",
+        " Heavy",
+        " Condensed",
+        " Italic",
+    ];
+
+    const SKIP_SUBSTRINGS: &[&str] = &[
+        "symbol",
+        "emoji",
+        "dingbat",
+        "signwriting",
+        "d050000l",
+        "standard symbols",
+        "webdings",
+        "wingdings",
+    ];
+
     let mut set = BTreeSet::new();
     for line in out.stdout.lines() {
-        // fc-list can return comma-separated localized/style aliases per line.
-        // The first token is the primary family name.
-        for alias in line.split(',') {
-            let trimmed = alias.trim();
-            if !trimmed.is_empty() {
-                set.insert(trimmed.to_string());
+        // Primary family name is the first comma-separated entry from fc-list.
+        if let Some(primary) = line.split(',').next() {
+            let trimmed = primary.trim();
+            if trimmed.is_empty() {
+                continue;
             }
+            let lower = trimmed.to_lowercase();
+            if SKIP_SUBSTRINGS.iter().any(|s| lower.contains(s)) {
+                continue;
+            }
+            // Filter out per-weight duplicate entries so the picker stays crisp and scannable
+            if STYLE_SUFFIXES.iter().any(|suf| trimmed.ends_with(suf)) {
+                continue;
+            }
+            set.insert(trimmed.to_string());
         }
     }
     set.into_iter().collect()

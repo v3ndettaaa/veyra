@@ -1,18 +1,22 @@
 use crate::shell::VeyraShell;
 use crate::state::{PackageFilterMode, source_badge_tint};
-use crate::widgets::{card, empty_state, filter_chip, meta_row, pill};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::{IconName, Sizable as _, h_flex, v_flex};
+use crate::widgets::{
+    BtnTone, empty_state, meta_row, section_heading, segment_item, segmented_track, tag,
+    veyra_btn, veyra_icon_btn, veyra_input,
+};
+use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeSet;
 use veyra_core::format_bytes;
 use veyra_packages::{PackageSource, build_remove_action, build_upgrade_action};
 
-pub fn render_applications(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
+pub fn render_applications(
+    shell: &VeyraShell,
+    window: &Window,
+    cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
     let p = &shell.palette;
-    let pad = shell.config.appearance.density.card_padding();
     let mono = SharedString::from(shell.resolved_mono_font.clone());
     let query = shell.pkg_search.read(cx).value().to_lowercase();
 
@@ -61,62 +65,82 @@ pub fn render_applications(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
 
     h_flex()
         .size_full()
-        .gap(px(14.0))
-        .items_start()
+        .overflow_hidden()
+        // LEFT MASTER LIST (Lycoris 3-column proportion)
         .child(
             v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(10.0))
-                // Top controls
+                .w(px(360.0))
+                .h_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .bg(p.bg_secondary)
+                .border_r_1()
+                .border_color(p.hairline)
+                // Header bar
                 .child(
-                    h_flex()
+                    v_flex()
                         .w_full()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(10.0))
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .gap(px(8.0))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .flex_shrink_0()
                         .child(
-                            h_flex().gap(px(6.0)).children(PackageFilterMode::ALL.into_iter().map(
+                            h_flex()
+                                .w_full()
+                                .gap(px(6.0))
+                                .items_center()
+                                .child(
+                                    div().flex_1().min_w_0().child(veyra_input(
+                                        "pkg-search-box",
+                                        &shell.pkg_search,
+                                        Some(IconName::Search),
+                                        window,
+                                        cx,
+                                        p,
+                                    )),
+                                )
+                                .child(
+                                    veyra_icon_btn("pkg-reload", IconName::RefreshCw, false, p)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reload_packages(cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            segmented_track(p).w_full().children(PackageFilterMode::ALL.into_iter().map(
                                 |mode| {
-                                    filter_chip(
-                                        SharedString::from(format!("pkg-mode-{}", mode.label())),
+                                    segment_item(
+                                        SharedString::from(format!("pkg-m-{}", mode.label())),
                                         mode.label(),
                                         shell.pkg_filter_mode == mode,
                                         p,
                                     )
+                                    .flex_1()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pkg_filter_mode = mode;
                                         cx.notify();
                                     }))
                                 },
                             )),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(div().w(px(230.0)).child(Input::new(&shell.pkg_search).small()))
-                                .child(
-                                    Button::new("pkg-reload")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::RefreshCw)
-                                        .label("Reload")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reload_packages(cx);
-                                        })),
-                                ),
                         ),
                 )
-                // Source filter bar
+                // Subtle source filter strip
                 .child(
                     h_flex()
-                        .gap(px(6.0))
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(7.0))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .gap(px(4.0))
                         .flex_wrap()
+                        .flex_shrink_0()
                         .child(
-                            filter_chip(
+                            source_tab(
                                 "pkg-src-all",
-                                format!("All Sources ({})", shell.packages.packages.len()),
+                                format!("All ({})", shell.packages.packages.len()),
                                 shell.pkg_source_filter.is_none(),
                                 p,
                             )
@@ -126,7 +150,7 @@ pub fn render_applications(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                             })),
                         )
                         .children(sources.into_iter().map(|(src, count)| {
-                            filter_chip(
+                            source_tab(
                                 SharedString::from(format!("pkg-src-{}", src.label())),
                                 format!("{} ({})", src.label(), count),
                                 shell.pkg_source_filter == Some(src),
@@ -138,176 +162,203 @@ pub fn render_applications(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                             }))
                         })),
                 )
-                // Packages list
-                .child(card(p, 6.0).w_full().child(if filtered.is_empty() {
-                    empty_state(
-                        IconName::FolderOpen,
-                        "No packages matched",
-                        "Try switching from GUI Apps to All Packages or clearing the search filter.",
-                        p,
-                    )
-                } else {
-                    let mut rows = v_flex().w_full().gap(px(2.0));
-                    for pkg in &filtered {
-                        let is_sel = selected.as_ref().is_some_and(|s| s.id == pkg.id);
-                        let (bg, fg) = source_badge_tint(pkg.source, p);
-                        let pkg_id = pkg.id.clone();
+                // Scrollable rows
+                .child(
+                    div()
+                        .id("pkg-list-scroll")
+                        .flex_1()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .p(px(8.0))
+                        .child(if filtered.is_empty() {
+                            empty_state(
+                                "No packages match",
+                                "Switch from GUI Apps to All Packages or adjust your search query.",
+                                p,
+                            )
+                        } else {
+                            let mut rows = v_flex().w_full().gap(px(1.0));
+                            for pkg in &filtered {
+                                let is_sel = selected.as_ref().is_some_and(|s| s.id == pkg.id);
+                                let (bg, fg) = source_badge_tint(pkg.source, p);
+                                let pkg_id = pkg.id.clone();
 
-                        rows = rows.child(
-                            div()
-                                .id(SharedString::from(format!("pkg-row-{}", pkg.id)))
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(shell.config.appearance.density.row_padding_y()))
-                                .rounded(px(6.0))
-                                .bg(if is_sel {
-                                    p.surface_active
-                                } else {
-                                    hsla(0., 0., 0., 0.)
-                                })
-                                .hover(|s| s.bg(p.surface_hover))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_package(&pkg_id, cx);
-                                }))
-                                .child(
-                                    h_flex()
+                                rows = rows.child(
+                                    div()
+                                        .id(SharedString::from(format!("pkg-row-{}", pkg.id)))
                                         .w_full()
-                                        .justify_between()
-                                        .items_center()
-                                        .gap(px(10.0))
+                                        .px(px(10.0))
+                                        .py(px(7.0))
+                                        .rounded(px(6.0))
+                                        .bg(if is_sel {
+                                            p.accent_wash
+                                        } else {
+                                            hsla(0., 0., 0., 0.)
+                                        })
+                                        .hover(|s| {
+                                            s.bg(if is_sel {
+                                                p.accent_wash_hover
+                                            } else {
+                                                p.bg_hover
+                                            })
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_package(&pkg_id, cx);
+                                        }))
                                         .child(
                                             v_flex()
-                                                .flex_1()
-                                                .overflow_hidden()
+                                                .w_full()
                                                 .gap(px(2.0))
                                                 .child(
                                                     h_flex()
+                                                        .w_full()
+                                                        .justify_between()
                                                         .items_center()
-                                                        .gap(px(6.0))
+                                                        .gap(px(8.0))
                                                         .child(
                                                             div()
-                                                                .text_sm()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_size(px(13.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(p.text_primary)
                                                                 .truncate()
                                                                 .child(pkg.display_name.clone()),
                                                         )
-                                                        .child(pill(pkg.source.label(), bg, fg))
-                                                        .when(pkg.is_gui_app, |el| {
-                                                            el.child(pill("App", p.surface_active, p.text_muted))
-                                                        }),
+                                                        .child(tag(pkg.source.label(), bg, fg)),
                                                 )
                                                 .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(p.text_muted)
-                                                        .truncate()
-                                                        .child(pkg.description.clone()),
-                                                ),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap(px(12.0))
-                                                .items_center()
-                                                .flex_shrink_0()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_family(mono.clone())
-                                                        .text_color(p.text_secondary)
-                                                        .child(pkg.version.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(px(68.0))
-                                                        .text_right()
-                                                        .text_xs()
-                                                        .font_family(mono.clone())
-                                                        .text_color(p.text_muted)
-                                                        .child(if pkg.size_bytes > 0 {
-                                                            format_bytes(pkg.size_bytes)
-                                                        } else {
-                                                            "—".to_string()
-                                                        }),
+                                                    h_flex()
+                                                        .w_full()
+                                                        .justify_between()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_xs()
+                                                                .text_color(p.text_muted)
+                                                                .truncate()
+                                                                .child(pkg.description.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_family(mono.clone())
+                                                                .text_color(p.text_muted)
+                                                                .flex_shrink_0()
+                                                                .child(if pkg.size_bytes > 0 {
+                                                                    format_bytes(pkg.size_bytes)
+                                                                } else {
+                                                                    pkg.version.clone()
+                                                                }),
+                                                        ),
                                                 ),
                                         ),
-                                ),
-                        );
-                    }
-                    rows
-                })),
+                                );
+                            }
+                            rows
+                        }),
+                ),
         )
-        // Right Package Inspector
-        .when_some(selected, |this, pkg| {
-            let (bg, fg) = source_badge_tint(pkg.source, p);
-            let pkg_launch = pkg.clone();
-            let remove_action = build_remove_action(&pkg);
+        // RIGHT OPEN CENTERED DETAIL CANVAS
+        .child(
+            div()
+                .id("pkg-inspector-scroll")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(p.bg_canvas)
+                .overflow_y_scroll()
+                .px(px(36.0))
+                .py(px(28.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(if let Some(pkg) = selected {
+                    let (bg, fg) = source_badge_tint(pkg.source, p);
+                    let pkg_launch = pkg.clone();
+                    let remove_action = build_remove_action(&pkg);
 
-            this.child(
-                card(p, pad).w(px(340.0)).flex_shrink_0().child(
                     v_flex()
-                        .gap(px(12.0))
+                        .w_full()
+                        .max_w(px(660.0))
+                        .gap(px(22.0))
                         .child(
                             v_flex()
-                                .gap(px(4.0))
+                                .gap(px(10.0))
+                                .pb(px(18.0))
+                                .border_b_1()
+                                .border_color(p.hairline)
                                 .child(
                                     h_flex()
                                         .justify_between()
                                         .items_center()
+                                        .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_base()
+                                                .text_size(px(17.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(p.text_primary)
+                                                .truncate()
                                                 .child(pkg.display_name.clone()),
                                         )
-                                        .child(pill(pkg.source.label(), bg, fg)),
+                                        .child(tag(pkg.source.label(), bg, fg)),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(p.text_secondary)
                                         .child(pkg.description.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .pt(px(2.0))
+                                        .when(pkg.exec_cmd.is_some(), |el| {
+                                            el.child(
+                                                veyra_btn(
+                                                    "pkg-ins-run",
+                                                    "Launch",
+                                                    Some(IconName::Play),
+                                                    BtnTone::Accent,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.launch_installed_package(&pkg_launch, cx);
+                                                })),
+                                            )
+                                        })
+                                        .when_some(remove_action, |el, act| {
+                                            el.child(
+                                                veyra_btn(
+                                                    "pkg-ins-del",
+                                                    "Uninstall",
+                                                    None,
+                                                    BtnTone::Danger,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.run_upgrade_action(act.clone(), cx);
+                                                })),
+                                            )
+                                        }),
                                 ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(6.0))
-                                .when(pkg.exec_cmd.is_some(), |el| {
-                                    el.child(
-                                        Button::new("pkg-ins-launch")
-                                            .small()
-                                            .primary()
-                                            .icon(IconName::Play)
-                                            .label("Launch")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.launch_installed_package(&pkg_launch, cx);
-                                            })),
-                                    )
-                                })
-                                .when_some(remove_action, |el, act| {
-                                    el.child(
-                                        Button::new("pkg-ins-remove")
-                                            .small()
-                                            .outline()
-                                            .icon(IconName::Delete)
-                                            .label("Uninstall")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.run_upgrade_action(act.clone(), cx);
-                                            })),
-                                    )
-                                }),
                         )
                         .child(
                             v_flex()
                                 .w_full()
-                                .child(meta_row("Package ID", pkg.name.clone(), true, &shell.resolved_mono_font, p))
+                                .child(section_heading("Package metadata", p))
+                                .child(meta_row("Identifier", pkg.name.clone(), true, &shell.resolved_mono_font, p))
                                 .child(meta_row("Version", pkg.version.clone(), true, &shell.resolved_mono_font, p))
                                 .child(meta_row("Origin", pkg.source.full_label(), false, &shell.resolved_mono_font, p))
                                 .child(meta_row("Repository", pkg.repo_detail.clone(), true, &shell.resolved_mono_font, p))
                                 .child(meta_row(
-                                    "Installed Size",
+                                    "Installed size",
                                     if pkg.size_bytes > 0 {
                                         format_bytes(pkg.size_bytes)
                                     } else {
@@ -318,7 +369,7 @@ pub fn render_applications(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                     p,
                                 ))
                                 .child(meta_row(
-                                    "Install Reason",
+                                    "Reason",
                                     if pkg.explicit { "Explicit" } else { "Dependency" },
                                     false,
                                     &shell.resolved_mono_font,
@@ -329,17 +380,12 @@ pub fn render_applications(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                 }),
                         )
                         .when(
-                            pkg.source == PackageSource::Flatpak && !shell.selected_flatpak_perms.is_empty(),
+                            pkg.source == PackageSource::Flatpak
+                                && !shell.selected_flatpak_perms.is_empty(),
                             |el| {
-                                let mut perm_box = v_flex()
-                                    .gap(px(3.0))
-                                    .p(px(8.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.surface_elevated)
-                                    .border_1()
-                                    .border_color(p.border_subtle);
-                                for line in shell.selected_flatpak_perms.iter().take(18) {
-                                    perm_box = perm_box.child(
+                                let mut box_el = v_flex().w_full().gap(px(3.0));
+                                for line in shell.selected_flatpak_perms.iter().take(20) {
+                                    box_el = box_el.child(
                                         div()
                                             .text_xs()
                                             .font_family(mono.clone())
@@ -350,26 +396,68 @@ pub fn render_applications(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> 
                                 }
                                 el.child(
                                     v_flex()
+                                        .w_full()
                                         .gap(px(6.0))
+                                        .child(section_heading("Flatpak sandbox permissions", p))
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text_muted)
-                                                .child("FLATPAK SANDBOX PERMISSIONS"),
-                                        )
-                                        .child(perm_box),
+                                                .p(px(10.0))
+                                                .rounded(px(6.0))
+                                                .bg(p.bg_input)
+                                                .border_1()
+                                                .border_color(p.hairline)
+                                                .child(box_el),
+                                        ),
                                 )
                             },
-                        ),
+                        )
+                        .into_any_element()
+                } else {
+                    empty_state(
+                        "No package selected",
+                        "Select an application or package on the left to inspect its details.",
+                        p,
+                    )
+                    .into_any_element()
+                }),
                 ),
-            )
-        })
+        )
+}
+
+fn source_tab(
+    id: impl Into<ElementId>,
+    label: String,
+    active: bool,
+    p: &veyra_theme::VeyraPalette,
+) -> Stateful<Div> {
+    let bg = if active {
+        p.bg_selected
+    } else {
+        hsla(0., 0., 0., 0.)
+    };
+    let fg = if active {
+        p.text_primary
+    } else {
+        p.text_muted
+    };
+    let hover_bg = p.bg_hover;
+    let hover_fg = p.text_primary;
+
+    div()
+        .id(id)
+        .px(px(8.0))
+        .py(px(3.0))
+        .rounded(px(5.0))
+        .bg(bg)
+        .text_xs()
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .child(label)
 }
 
 pub fn render_updates(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
     let p = &shell.palette;
-    let pad = shell.config.appearance.density.card_padding();
     let mono = SharedString::from(shell.resolved_mono_font.clone());
 
     let active_sources: BTreeSet<PackageSource> = shell
@@ -380,103 +468,114 @@ pub fn render_updates(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
 
     v_flex()
         .w_full()
-        .gap(px(12.0))
+        .max_w(px(900.0))
+        .mx_auto()
+        .gap(px(22.0))
+        // Clean editorial header
         .child(
-            card(p, pad).child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(
-                        v_flex()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text_primary)
-                                    .child(if shell.pending_updates.is_empty() {
-                                        "Your system packages are up to date".to_string()
-                                    } else {
-                                        format!(
-                                            "{} package update(s) ready across {} source(s)",
-                                            shell.pending_updates.len(),
-                                            active_sources.len()
-                                        )
-                                    }),
+            h_flex()
+                .w_full()
+                .pb(px(16.0))
+                .border_b_1()
+                .border_color(p.hairline)
+                .justify_between()
+                .items_end()
+                .gap(px(16.0))
+                .child(
+                    v_flex()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(20.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_primary)
+                                .child("Updates"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child(if shell.pending_updates.is_empty() {
+                                    "All repositories are currently up to date.".to_string()
+                                } else {
+                                    format!(
+                                        "{} update(s) ready across {} source(s). Upgrades stream live via Polkit.",
+                                        shell.pending_updates.len(),
+                                        active_sources.len()
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .flex_wrap()
+                        .child(
+                            veyra_btn(
+                                "upd-check",
+                                if shell.checking_updates {
+                                    "Checking…"
+                                } else {
+                                    "Check all"
+                                },
+                                Some(IconName::RotateCw),
+                                BtnTone::Subtle,
+                                p,
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.text_muted)
-                                    .child("Checks run non-destructively in the background; upgrades stream live via Polkit (pkexec)."),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(8.0))
-                            .child(
-                                Button::new("upd-check")
-                                    .small()
-                                    .outline()
-                                    .icon(IconName::RotateCw)
-                                    .label(if shell.checking_updates {
-                                        "Checking…"
-                                    } else {
-                                        "Check All"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.trigger_check_updates(cx);
-                                    })),
-                            )
-                            .children(active_sources.iter().filter_map(|&src| {
-                                let act = build_upgrade_action(src, &shell.capabilities)?;
-                                Some(
-                                    Button::new(SharedString::from(format!("upd-run-{}", src.label())))
-                                        .small()
-                                        .primary()
-                                        .label(format!("Upgrade {}", src.label()))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.run_upgrade_action(act.clone(), cx);
-                                        })),
-                                )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trigger_check_updates(cx);
                             })),
-                    ),
-            ),
+                        )
+                        .children(active_sources.iter().filter_map(|&src| {
+                            let act = build_upgrade_action(src, &shell.capabilities)?;
+                            Some(
+                                veyra_btn(
+                                    SharedString::from(format!("upd-run-{}", src.label())),
+                                    format!("Upgrade {}", src.label()),
+                                    None,
+                                    BtnTone::Accent,
+                                    p,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_upgrade_action(act.clone(), cx);
+                                })),
+                            )
+                        })),
+                ),
         )
-        .child(card(p, 8.0).w_full().child(if shell.pending_updates.is_empty() {
+        // Open hairline update rows
+        .child(if shell.pending_updates.is_empty() {
             empty_state(
-                IconName::CircleCheck,
-                "Everything is current",
-                "Press Check All to poll official repos, AUR, Flatpak, and Snap for new releases.",
+                "Everything is up to date",
+                "Press Check all to query official repos, AUR, Flatpak, and Snap.",
                 p,
             )
         } else {
-            let mut list = v_flex().w_full().gap(px(2.0));
+            let mut list = v_flex().w_full();
             for upd in &shell.pending_updates {
                 let (bg, fg) = source_badge_tint(upd.source, p);
                 list = list.child(
                     h_flex()
                         .w_full()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
+                        .py(px(10.0))
+                        .px(px(6.0))
+                        .border_b_1()
+                        .border_color(p.hairline)
                         .justify_between()
                         .items_center()
-                        .hover(|s| s.bg(p.surface_hover))
+                        .hover(|s| s.bg(p.bg_hover))
                         .child(
                             h_flex()
                                 .gap(px(8.0))
                                 .items_center()
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.text_primary)
                                         .child(upd.name.clone()),
                                 )
-                                .child(pill(upd.source.label(), bg, fg)),
+                                .child(tag(upd.source.label(), bg, fg)),
                         )
                         .child(
                             div()
@@ -488,5 +587,5 @@ pub fn render_updates(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                 );
             }
             list
-        }))
+        })
 }

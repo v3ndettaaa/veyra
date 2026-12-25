@@ -154,6 +154,10 @@ impl SystemTelemetry {
             if d.total_space() == 0
                 || mount.starts_with("/snap")
                 || mount.starts_with("/run/credentials")
+                || mount.starts_with("/var/cache")
+                || mount.starts_with("/var/log")
+                || mount.starts_with("/var/tmp")
+                || mount == "/swap"
                 || !seen_mounts.insert(mount.clone())
             {
                 continue;

@@ -2,34 +2,60 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, SharedString, Window, hsla, px, rgb, rgba};
 use veyra_core::{AccentPreset, AppearanceConfig, ThemePreference, run_capture};
 
-/// Lycoris-inspired Obsidian Dark & Paper Light semantic palette for Veyra.
+/// Calibrated Neutral Obsidian Dark & Paper Light design tokens for Veyra.
+/// Built for quiet architectural layering: deep matte neutral surfaces, whisper 1px hairlines,
+/// and tactile 3-state control surfaces without visual box clutter.
 #[derive(Debug, Clone, Copy)]
 pub struct VeyraPalette {
     pub is_dark: bool,
-    pub window_bg: Hsla,
-    pub sidebar_bg: Hsla,
-    pub topbar_bg: Hsla,
-    pub surface: Hsla,
-    pub surface_elevated: Hsla,
-    pub surface_hover: Hsla,
-    pub surface_active: Hsla,
-    pub input_bg: Hsla,
-    pub border_subtle: Hsla,
-    pub border_strong: Hsla,
+
+    // Architectural surfaces
+    pub bg_canvas: Hsla,
+    pub bg_chrome: Hsla,
+    pub bg_secondary: Hsla,
+    pub bg_surface: Hsla,
+    pub bg_elevated: Hsla,
+
+    // Control surfaces (buttons, segments, inputs, switches)
+    pub bg_control: Hsla,
+    pub bg_control_hover: Hsla,
+    pub bg_control_active: Hsla,
+    pub bg_segment_track: Hsla,
+    pub bg_segment_active: Hsla,
+    pub bg_input: Hsla,
+
+    // Interactive row fills
+    pub bg_hover: Hsla,
+    pub bg_selected: Hsla,
+
+    // Hairlines & control borders
+    pub hairline: Hsla,
+    pub border_control: Hsla,
+    pub border_control_hover: Hsla,
+
+    // Typography hierarchy
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
+    pub text_faint: Hsla,
+
+    // Accent & washes
     pub accent: Hsla,
-    pub accent_soft: Hsla,
+    pub accent_hover: Hsla,
+    pub accent_wash: Hsla,
+    pub accent_wash_hover: Hsla,
+    pub accent_border: Hsla,
     pub accent_fg: Hsla,
+
+    // Restrained semantic tones
     pub success: Hsla,
-    pub success_soft: Hsla,
+    pub success_wash: Hsla,
     pub warning: Hsla,
-    pub warning_soft: Hsla,
+    pub warning_wash: Hsla,
     pub danger: Hsla,
-    pub danger_soft: Hsla,
+    pub danger_wash: Hsla,
     pub info: Hsla,
-    pub info_soft: Hsla,
+    pub info_wash: Hsla,
 }
 
 impl VeyraPalette {
@@ -41,123 +67,148 @@ impl VeyraPalette {
         };
 
         let alpha = if cfg.translucent {
-            cfg.opacity.clamp(0.68, 1.0)
+            cfg.opacity.clamp(0.72, 1.0)
         } else {
             1.0
         };
 
-        let (accent, accent_fg) = accent_colors(cfg.accent, is_dark);
+        let (accent, accent_hover, accent_fg) = accent_colors(cfg.accent, is_dark);
+
+        let mut accent_wash = accent;
+        accent_wash.a = if is_dark { 0.16 } else { 0.11 };
+        let mut accent_wash_hover = accent;
+        accent_wash_hover.a = if is_dark { 0.23 } else { 0.16 };
+        let mut accent_border = accent;
+        accent_border.a = if is_dark { 0.38 } else { 0.32 };
 
         if is_dark {
-            let mut window_bg: Hsla = rgb(0x0B0B0E).into();
-            window_bg.a = alpha;
+            // Pure neutral carbon/obsidian — zero muddy blue cast.
+            let mut bg_canvas: Hsla = rgb(0x0C0C0E).into();
+            bg_canvas.a = alpha;
 
-            let mut sidebar_bg: Hsla = rgb(0x111116).into();
-            sidebar_bg.a = (alpha + 0.04).min(1.0);
+            let mut bg_chrome: Hsla = rgb(0x131315).into();
+            bg_chrome.a = (alpha + 0.05).min(0.97);
 
-            let mut topbar_bg: Hsla = rgb(0x0F0F13).into();
-            topbar_bg.a = (alpha + 0.03).min(1.0);
+            let mut bg_secondary: Hsla = rgb(0x0F0F11).into();
+            bg_secondary.a = (alpha + 0.02).min(0.95);
 
-            let mut surface: Hsla = rgb(0x15151B).into();
-            surface.a = if cfg.translucent { 0.88 } else { 1.0 };
+            let mut bg_surface: Hsla = rgb(0x151518).into();
+            bg_surface.a = if cfg.translucent { 0.90 } else { 1.0 };
 
-            let mut surface_elevated: Hsla = rgb(0x1B1B22).into();
-            surface_elevated.a = if cfg.translucent { 0.94 } else { 1.0 };
-
-            let mut accent_soft = accent;
-            accent_soft.a = 0.16;
+            let mut bg_elevated: Hsla = rgb(0x19191D).into();
+            bg_elevated.a = if cfg.translucent { 0.96 } else { 1.0 };
 
             Self {
                 is_dark: true,
-                window_bg,
-                sidebar_bg,
-                topbar_bg,
-                surface,
-                surface_elevated,
-                surface_hover: rgba(0xFFFFFF0D).into(),
-                surface_active: rgba(0xFFFFFF16).into(),
-                input_bg: rgba(0x09090CE6).into(),
-                border_subtle: rgba(0xFFFFFF12).into(),
-                border_strong: rgba(0xFFFFFF22).into(),
-                text_primary: rgb(0xEFEFF4).into(),
-                text_secondary: rgb(0x9C9CA9).into(),
-                text_muted: rgb(0x6B6B78).into(),
+                bg_canvas,
+                bg_chrome,
+                bg_secondary,
+                bg_surface,
+                bg_elevated,
+                bg_control: rgba(0x1D1D21EE).into(),
+                bg_control_hover: rgba(0x27272CF5).into(),
+                bg_control_active: rgba(0x17171AF5).into(),
+                bg_segment_track: rgba(0x151518EE).into(),
+                bg_segment_active: rgba(0x27272CFF).into(),
+                bg_input: rgba(0x141417EE).into(),
+                bg_hover: rgba(0xFFFFFF0B).into(),
+                bg_selected: rgba(0xFFFFFF13).into(),
+                hairline: rgba(0xFFFFFF10).into(),
+                border_control: rgba(0xFFFFFF16).into(),
+                border_control_hover: rgba(0xFFFFFF29).into(),
+                text_primary: rgb(0xECECEF).into(),
+                text_secondary: rgb(0x9A9AA3).into(),
+                text_muted: rgb(0x6D6D76).into(),
+                text_faint: rgb(0x4E4E56).into(),
                 accent,
-                accent_soft,
+                accent_hover,
+                accent_wash,
+                accent_wash_hover,
+                accent_border,
                 accent_fg,
-                success: rgb(0x4ADE80).into(),
-                success_soft: rgba(0x4ADE8020).into(),
-                warning: rgb(0xFBBF24).into(),
-                warning_soft: rgba(0xFBBF2420).into(),
+                success: rgb(0x34D399).into(),
+                success_wash: rgba(0x34D3991C).into(),
+                warning: rgb(0xEAB308).into(),
+                warning_wash: rgba(0xEAB3081C).into(),
                 danger: rgb(0xF87171).into(),
-                danger_soft: rgba(0xF8717120).into(),
+                danger_wash: rgba(0xF871711E).into(),
                 info: rgb(0x60A5FA).into(),
-                info_soft: rgba(0x60A5FA20).into(),
+                info_wash: rgba(0x60A5FA1C).into(),
             }
         } else {
-            let mut window_bg: Hsla = rgb(0xF6F6F9).into();
-            window_bg.a = alpha;
-
-            let mut sidebar_bg: Hsla = rgb(0xEFEFF4).into();
-            sidebar_bg.a = (alpha + 0.04).min(1.0);
-
-            let mut topbar_bg: Hsla = rgb(0xF3F3F7).into();
-            topbar_bg.a = (alpha + 0.03).min(1.0);
-
-            let mut accent_soft = accent;
-            accent_soft.a = 0.12;
+            // Crisp porcelain Paper Light (always opaque so dark desktop wallpapers never muddy it)
+            let bg_canvas: Hsla = rgb(0xFAFAFC).into();
+            let bg_chrome: Hsla = rgb(0xF1F1F4).into();
+            let bg_secondary: Hsla = rgb(0xF5F5F8).into();
 
             Self {
                 is_dark: false,
-                window_bg,
-                sidebar_bg,
-                topbar_bg,
-                surface: rgb(0xFFFFFF).into(),
-                surface_elevated: rgb(0xFFFFFF).into(),
-                surface_hover: rgba(0x0000000A).into(),
-                surface_active: rgba(0x00000014).into(),
-                input_bg: rgb(0xFFFFFF).into(),
-                border_subtle: rgba(0x00000014).into(),
-                border_strong: rgba(0x00000026).into(),
-                text_primary: rgb(0x14141A).into(),
-                text_secondary: rgb(0x525260).into(),
-                text_muted: rgb(0x828290).into(),
+                bg_canvas,
+                bg_chrome,
+                bg_secondary,
+                bg_surface: rgb(0xF5F5F7).into(),
+                bg_elevated: rgb(0xFFFFFF).into(),
+                bg_control: rgb(0xFFFFFF).into(),
+                bg_control_hover: rgb(0xF4F4F6).into(),
+                bg_control_active: rgb(0xEAEAEF).into(),
+                bg_segment_track: rgb(0xECECF0).into(),
+                bg_segment_active: rgb(0xFFFFFF).into(),
+                bg_input: rgb(0xFFFFFF).into(),
+                bg_hover: rgba(0x00000008).into(),
+                bg_selected: rgba(0x00000010).into(),
+                hairline: rgba(0x00000012).into(),
+                border_control: rgba(0x0000001A).into(),
+                border_control_hover: rgba(0x00000030).into(),
+                text_primary: rgb(0x141418).into(),
+                text_secondary: rgb(0x555560).into(),
+                text_muted: rgb(0x82828E).into(),
+                text_faint: rgb(0xA6A6B0).into(),
                 accent,
-                accent_soft,
+                accent_hover,
+                accent_wash,
+                accent_wash_hover,
+                accent_border,
                 accent_fg,
                 success: rgb(0x16A34A).into(),
-                success_soft: rgba(0x16A34A1C).into(),
-                warning: rgb(0xD97706).into(),
-                warning_soft: rgba(0xD977061C).into(),
+                success_wash: rgba(0x16A34A18).into(),
+                warning: rgb(0xCA8A04).into(),
+                warning_wash: rgba(0xCA8A0418).into(),
                 danger: rgb(0xDC2626).into(),
-                danger_soft: rgba(0xDC26261C).into(),
+                danger_wash: rgba(0xDC262618).into(),
                 info: rgb(0x2563EB).into(),
-                info_soft: rgba(0x2563EB1C).into(),
+                info_wash: rgba(0x2563EB18).into(),
             }
         }
     }
 }
 
-fn accent_colors(preset: AccentPreset, is_dark: bool) -> (Hsla, Hsla) {
+pub fn accent_swatch_color(preset: AccentPreset) -> Hsla {
+    accent_colors(preset, true).0
+}
+
+fn accent_colors(preset: AccentPreset, is_dark: bool) -> (Hsla, Hsla, Hsla) {
     match (preset, is_dark) {
-        (AccentPreset::Slate, true) => (rgb(0x94A3B8).into(), rgb(0x0B0B0E).into()),
-        (AccentPreset::Slate, false) => (rgb(0x334155).into(), rgb(0xFFFFFF).into()),
-        (AccentPreset::Violet, true) => (rgb(0xA78BFA).into(), rgb(0x0D0B14).into()),
-        (AccentPreset::Violet, false) => (rgb(0x7C3AED).into(), rgb(0xFFFFFF).into()),
-        (AccentPreset::Sky, true) => (rgb(0x38BDF8).into(), rgb(0x08131A).into()),
-        (AccentPreset::Sky, false) => (rgb(0x0284C7).into(), rgb(0xFFFFFF).into()),
-        (AccentPreset::Emerald, true) => (rgb(0x34D399).into(), rgb(0x071712).into()),
-        (AccentPreset::Emerald, false) => (rgb(0x059669).into(), rgb(0xFFFFFF).into()),
-        (AccentPreset::Amber, true) => (rgb(0xFBBF24).into(), rgb(0x1A1305).into()),
-        (AccentPreset::Amber, false) => (rgb(0xD97706).into(), rgb(0xFFFFFF).into()),
-        (AccentPreset::Rose, true) => (rgb(0xFB7185).into(), rgb(0x1A0A0E).into()),
-        (AccentPreset::Rose, false) => (rgb(0xE11D48).into(), rgb(0xFFFFFF).into()),
-        (AccentPreset::Mono, true) => (rgb(0xE4E4EA).into(), rgb(0x0B0B0E).into()),
-        (AccentPreset::Mono, false) => (rgb(0x18181B).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Teal, true) => (rgb(0x2BA698).into(), rgb(0x36BDB0).into(), rgb(0x081715).into()),
+        (AccentPreset::Teal, false) => (rgb(0x0F8A7C).into(), rgb(0x0C7468).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Slate, true) => (rgb(0x94A3B8).into(), rgb(0xB0BEC5).into(), rgb(0x0B0B0E).into()),
+        (AccentPreset::Slate, false) => (rgb(0x475569).into(), rgb(0x334155).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Violet, true) => (rgb(0xA78BFA).into(), rgb(0xBBA4FC).into(), rgb(0x0D0B14).into()),
+        (AccentPreset::Violet, false) => (rgb(0x7C3AED).into(), rgb(0x6D28D9).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Sky, true) => (rgb(0x38BDF8).into(), rgb(0x5CCBF9).into(), rgb(0x08131A).into()),
+        (AccentPreset::Sky, false) => (rgb(0x0284C7).into(), rgb(0x0369A1).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Emerald, true) => (rgb(0x34D399).into(), rgb(0x4FE0AB).into(), rgb(0x071712).into()),
+        (AccentPreset::Emerald, false) => (rgb(0x059669).into(), rgb(0x047857).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Amber, true) => (rgb(0xF59E0B).into(), rgb(0xFBBF24).into(), rgb(0x1A1305).into()),
+        (AccentPreset::Amber, false) => (rgb(0xD97706).into(), rgb(0xB45309).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Rose, true) => (rgb(0xFB7185).into(), rgb(0xFD8D9D).into(), rgb(0x1A0A0E).into()),
+        (AccentPreset::Rose, false) => (rgb(0xE11D48).into(), rgb(0xBE123C).into(), rgb(0xFFFFFF).into()),
+        (AccentPreset::Mono, true) => (rgb(0xDCDCE2).into(), rgb(0xEFEFF4).into(), rgb(0x0B0B0E).into()),
+        (AccentPreset::Mono, false) => (rgb(0x18181B).into(), rgb(0x27272A).into(), rgb(0xFFFFFF).into()),
     }
 }
 
-/// Applies Veyra's theme, palette, and font configuration onto `gpui-kit`'s global `Theme`.
+/// Applies Veyra's theme, palette, and font configuration onto `gpui-kit`'s global `Theme`
+/// so inputs and native controls match Veyra's bespoke surfaces seamlessly.
 pub fn apply_theme(
     cfg: &AppearanceConfig,
     resolved_ui_font: &str,
@@ -179,43 +230,42 @@ pub fn apply_theme(
     theme.font_size = px(cfg.font_size);
     theme.mono_font_family = SharedString::from(resolved_mono_font.to_string());
     theme.mono_font_size = px(cfg.mono_font_size);
-    theme.radius = px(7.0);
-    theme.radius_lg = px(10.0);
-    theme.shadow = !palette.is_dark;
+    theme.radius = px(6.0);
+    theme.radius_lg = px(8.0);
+    theme.shadow = false;
 
-    theme.colors.background = palette.window_bg;
+    theme.colors.background = palette.bg_input;
     theme.colors.foreground = palette.text_primary;
-    theme.colors.border = palette.border_subtle;
-    theme.colors.muted = palette.surface;
-    theme.colors.muted_foreground = palette.text_secondary;
-    theme.colors.secondary = palette.surface_elevated;
-    theme.colors.secondary_hover = palette.surface_hover;
-    theme.colors.secondary_active = palette.surface_active;
+    theme.colors.border = palette.hairline;
+    theme.colors.muted = palette.bg_surface;
+    theme.colors.muted_foreground = palette.text_muted;
+    theme.colors.secondary = palette.bg_control;
+    theme.colors.secondary_hover = palette.bg_control_hover;
+    theme.colors.secondary_active = palette.bg_control_active;
     theme.colors.secondary_foreground = palette.text_primary;
     theme.colors.primary = palette.accent;
     theme.colors.primary_foreground = palette.accent_fg;
-    theme.colors.accent = palette.surface_hover;
+    theme.colors.accent = palette.bg_hover;
     theme.colors.accent_foreground = palette.text_primary;
-    theme.colors.sidebar = palette.sidebar_bg;
-    theme.colors.sidebar_border = palette.border_subtle;
+    theme.colors.sidebar = palette.bg_chrome;
+    theme.colors.sidebar_border = palette.hairline;
     theme.colors.sidebar_foreground = palette.text_primary;
-    theme.colors.sidebar_accent = palette.surface_active;
+    theme.colors.sidebar_accent = palette.bg_selected;
     theme.colors.sidebar_accent_foreground = palette.text_primary;
-    theme.colors.popover = palette.surface_elevated;
+    theme.colors.popover = palette.bg_elevated;
     theme.colors.popover_foreground = palette.text_primary;
-    theme.colors.input = palette.border_strong;
-    theme.colors.ring = palette.accent;
-    theme.colors.title_bar = palette.topbar_bg;
-    theme.colors.title_bar_border = palette.border_subtle;
+    theme.colors.input = palette.border_control;
+    theme.colors.ring = palette.accent_border;
+    theme.colors.title_bar = palette.bg_chrome;
+    theme.colors.title_bar_border = palette.hairline;
     theme.colors.list = hsla(0.0, 0.0, 0.0, 0.0);
-    theme.colors.list_hover = palette.surface_hover;
-    theme.colors.list_active = palette.surface_active;
-    theme.colors.list_active_border = palette.border_strong;
+    theme.colors.list_hover = palette.bg_hover;
+    theme.colors.list_active = palette.bg_selected;
+    theme.colors.list_active_border = palette.border_control;
 
     palette
 }
 
-/// Checks freedesktop color-scheme / GTK settings; defaults to dark on error.
 pub fn detect_system_dark_mode() -> bool {
     if let Ok(out) = run_capture(
         "gsettings",

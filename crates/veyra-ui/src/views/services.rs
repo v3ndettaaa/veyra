@@ -1,77 +1,94 @@
 use crate::shell::VeyraShell;
 use crate::state::{ServiceFilter, ServiceTab};
-use crate::widgets::{card, empty_state, filter_chip, pill};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{IconName, Sizable as _, h_flex, v_flex};
+use crate::widgets::{
+    BtnTone, empty_state, section_heading, segment_item, segmented_track, status_dot, tag,
+    veyra_btn, veyra_icon_btn, veyra_input, veyra_toggle,
+};
+use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub fn render_services(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
+pub fn render_services(
+    shell: &VeyraShell,
+    window: &Window,
+    cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
     let p = &shell.palette;
-    let pad = shell.config.appearance.density.card_padding();
     let mono = SharedString::from(shell.resolved_mono_font.clone());
     let query = shell.service_search.read(cx).value().to_lowercase();
 
-    let scope_bar = h_flex()
+    let header = v_flex()
         .w_full()
-        .justify_between()
-        .items_center()
-        .gap(px(10.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .gap(px(8.0))
+        .border_b_1()
+        .border_color(p.hairline)
+        .flex_shrink_0()
         .child(
             h_flex()
+                .w_full()
                 .gap(px(6.0))
+                .items_center()
                 .child(
-                    filter_chip(
-                        "svc-tab-sys",
-                        format!("System Units ({})", shell.system_units.len()),
+                    div().flex_1().min_w_0().child(veyra_input(
+                        "svc-search-box",
+                        &shell.service_search,
+                        Some(IconName::Search),
+                        window,
+                        cx,
+                        p,
+                    )),
+                )
+                .child(
+                    veyra_icon_btn("svc-reload", IconName::RefreshCw, false, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.reload_services(cx);
+                        }),
+                    ),
+                ),
+        )
+        .child(
+            segmented_track(p)
+                .w_full()
+                .child(
+                    segment_item(
+                        "svc-sys",
+                        format!("System {}", shell.system_units.len()),
                         shell.service_tab == ServiceTab::System,
                         p,
                     )
+                    .flex_1()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.service_tab = ServiceTab::System;
                         cx.notify();
                     })),
                 )
                 .child(
-                    filter_chip(
-                        "svc-tab-usr",
-                        format!("User Units ({})", shell.user_units.len()),
+                    segment_item(
+                        "svc-usr",
+                        format!("User {}", shell.user_units.len()),
                         shell.service_tab == ServiceTab::User,
                         p,
                     )
+                    .flex_1()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.service_tab = ServiceTab::User;
                         cx.notify();
                     })),
                 )
                 .child(
-                    filter_chip(
-                        "svc-tab-auto",
-                        format!("Autostart ({})", shell.autostart_entries.len()),
+                    segment_item(
+                        "svc-auto",
+                        format!("Autostart {}", shell.autostart_entries.len()),
                         shell.service_tab == ServiceTab::Autostart,
                         p,
                     )
+                    .flex_1()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.service_tab = ServiceTab::Autostart;
                         cx.notify();
                     })),
-                ),
-        )
-        .child(
-            h_flex()
-                .gap(px(8.0))
-                .child(div().w(px(210.0)).child(Input::new(&shell.service_search).small()))
-                .child(
-                    Button::new("svc-reload")
-                        .small()
-                        .outline()
-                        .icon(IconName::RefreshCw)
-                        .label("Refresh")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.reload_services(cx);
-                        })),
                 ),
         );
 
@@ -88,69 +105,88 @@ pub fn render_services(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl
             .collect();
 
         return v_flex()
-            .w_full()
-            .gap(px(12.0))
-            .child(scope_bar)
-            .child(card(p, 8.0).w_full().child(if filtered.is_empty() {
-                empty_state(
-                    IconName::SquareTerminal,
-                    "No autostart entries found",
-                    "XDG autostart files live in ~/.config/autostart and /etc/xdg/autostart.",
-                    p,
-                )
-            } else {
-                let mut rows = v_flex().w_full().gap(px(2.0));
-                for entry in filtered {
-                    let e_clone = entry.clone();
-                    rows = rows.child(
-                        h_flex()
+            .size_full()
+            .bg(p.bg_canvas)
+            .child(header)
+            .child(
+                div()
+                    .id("auto-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(36.0))
+                    .py(px(28.0))
+                    .child(
+                        div()
                             .w_full()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(6.0))
-                            .justify_between()
-                            .items_center()
-                            .hover(|s| s.bg(p.surface_hover))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .gap(px(2.0))
-                                    .child(
+                            .flex()
+                            .justify_center()
+                            .child(if filtered.is_empty() {
+                                empty_state(
+                                    "No autostart entries",
+                                    "Desktop autostart items live in ~/.config/autostart and /etc/xdg/autostart.",
+                                    p,
+                                )
+                            } else {
+                                let mut rows = v_flex().w_full().max_w(px(780.0));
+                                for entry in filtered {
+                                    let e_clone = entry.clone();
+                                    let enabled = entry.enabled;
+                                    rows = rows.child(
                                         h_flex()
-                                            .gap(px(6.0))
+                                            .w_full()
+                                            .px(px(6.0))
+                                            .py(px(12.0))
+                                            .rounded(px(6.0))
+                                            .border_b_1()
+                                            .border_color(p.hairline)
+                                            .hover(|s| s.bg(p.bg_hover))
+                                            .justify_between()
                                             .items_center()
+                                            .gap(px(16.0))
                                             .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.text_primary)
-                                                    .child(entry.name.clone()),
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(2.0))
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(7.0))
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .text_color(p.text_primary)
+                                                                    .child(entry.name.clone()),
+                                                            )
+                                                            .when(entry.is_system_wide, |el| {
+                                                                el.child(tag("System", p.bg_control, p.text_muted))
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_family(mono.clone())
+                                                            .text_color(p.text_muted)
+                                                            .truncate()
+                                                            .child(entry.exec.clone()),
+                                                    ),
                                             )
-                                            .when(entry.is_system_wide, |el| {
-                                                el.child(pill("System", p.surface_active, p.text_muted))
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_family(mono.clone())
-                                            .text_color(p.text_muted)
-                                            .truncate()
-                                            .child(entry.exec.clone()),
-                                    ),
-                            )
-                            .child(
-                                Switch::new(SharedString::from(format!("auto-{}", entry.filename)))
-                                    .checked(entry.enabled)
-                                    .on_click(cx.listener(move |this, checked, _, cx| {
-                                        this.toggle_autostart_entry(e_clone.clone(), *checked, cx);
-                                    })),
-                            ),
-                    );
-                }
-                rows
-            }))
+                                            .child(
+                                                veyra_toggle(
+                                                    SharedString::from(format!("auto-{}", entry.filename)),
+                                                    enabled,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_autostart_entry(e_clone.clone(), !enabled, cx);
+                                                })),
+                                            ),
+                                    );
+                                }
+                                rows
+                            }),
+                    ),
+            )
             .into_any_element();
     }
 
@@ -175,8 +211,7 @@ pub fn render_services(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl
             if query.is_empty() {
                 return true;
             }
-            u.name.to_lowercase().contains(&query)
-                || u.description.to_lowercase().contains(&query)
+            u.name.to_lowercase().contains(&query) || u.description.to_lowercase().contains(&query)
         })
         .take(150)
         .cloned()
@@ -189,116 +224,169 @@ pub fn render_services(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl
         .or_else(|| filtered.first())
         .cloned();
 
-    v_flex()
-        .w_full()
-        .gap(px(12.0))
-        .child(scope_bar)
+    h_flex()
+        .size_full()
+        .overflow_hidden()
+        // LEFT UNIT LIST PANE (Lycoris 3-column proportion)
         .child(
-            h_flex().gap(px(6.0)).children([
-                ("All", ServiceFilter::All),
-                ("Active", ServiceFilter::Active),
-                ("Failed", ServiceFilter::Failed),
-                ("Inactive", ServiceFilter::Inactive),
-            ].into_iter().map(|(lbl, f)| {
-                filter_chip(
-                    SharedString::from(format!("svc-f-{lbl}")),
-                    lbl,
-                    shell.service_filter == f,
-                    p,
+            v_flex()
+                .w(px(360.0))
+                .h_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .bg(p.bg_secondary)
+                .border_r_1()
+                .border_color(p.hairline)
+                .child(header)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(7.0))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .gap(px(4.0))
+                        .flex_shrink_0()
+                        .children(
+                            [
+                                ("All", ServiceFilter::All),
+                                ("Active", ServiceFilter::Active),
+                                ("Failed", ServiceFilter::Failed),
+                                ("Inactive", ServiceFilter::Inactive),
+                            ]
+                            .into_iter()
+                            .map(|(lbl, f)| {
+                                let active = shell.service_filter == f;
+                                div()
+                                    .id(SharedString::from(format!("svcf-{lbl}")))
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(if active { p.bg_selected } else { hsla(0., 0., 0., 0.) })
+                                    .text_xs()
+                                    .text_color(if active { p.text_primary } else { p.text_muted })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.bg_hover).text_color(p.text_primary))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.service_filter = f;
+                                        cx.notify();
+                                    }))
+                                    .child(lbl)
+                            }),
+                        ),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.service_filter = f;
-                    cx.notify();
-                }))
-            })),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(14.0))
-                .items_start()
-                .child(card(p, 6.0).flex_1().min_w_0().child(if filtered.is_empty() {
-                    empty_state(
-                        IconName::SquareTerminal,
-                        "No matching systemd services",
-                        "Adjust the state filter or search query.",
-                        p,
-                    )
-                } else {
-                    let mut rows = v_flex().w_full().gap(px(2.0));
-                    for unit in &filtered {
-                        let is_sel = selected.as_ref().is_some_and(|s| s.name == unit.name);
-                        let (st_bg, st_fg) = if unit.is_failed() {
-                            (p.danger_soft, p.danger)
-                        } else if unit.is_active() {
-                            (p.success_soft, p.success)
+                .child(
+                    div()
+                        .id("svc-list-scroll")
+                        .flex_1()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .p(px(8.0))
+                        .child(if filtered.is_empty() {
+                            empty_state("No matching units", "Try changing the state filter.", p)
                         } else {
-                            (p.surface_active, p.text_muted)
-                        };
-                        let uname = unit.name.clone();
-                        let scope = unit.scope;
-
-                        rows = rows.child(
-                            div()
-                                .id(SharedString::from(format!("unit-{}", unit.name)))
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(7.0))
-                                .rounded(px(6.0))
-                                .bg(if is_sel {
-                                    p.surface_active
+                            let mut rows = v_flex().w_full().gap(px(1.0));
+                            for unit in &filtered {
+                                let is_sel = selected.as_ref().is_some_and(|s| s.name == unit.name);
+                                let dot = if unit.is_failed() {
+                                    p.danger
+                                } else if unit.is_active() {
+                                    p.success
                                 } else {
-                                    hsla(0., 0., 0., 0.)
-                                })
-                                .hover(|s| s.bg(p.surface_hover))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_systemd_unit(uname.clone(), scope, cx);
-                                }))
-                                .child(
-                                    h_flex()
+                                    p.text_faint
+                                };
+                                let uname = unit.name.clone();
+                                let scope = unit.scope;
+
+                                rows = rows.child(
+                                    div()
+                                        .id(SharedString::from(format!("unit-{}", unit.name)))
                                         .w_full()
-                                        .justify_between()
-                                        .items_center()
-                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(7.0))
+                                        .rounded(px(6.0))
+                                        .bg(if is_sel {
+                                            p.accent_wash
+                                        } else {
+                                            hsla(0., 0., 0., 0.)
+                                        })
+                                        .hover(|s| {
+                                            s.bg(if is_sel {
+                                                p.accent_wash_hover
+                                            } else {
+                                                p.bg_hover
+                                            })
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_systemd_unit(uname.clone(), scope, cx);
+                                        }))
                                         .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .overflow_hidden()
+                                            h_flex()
+                                                .w_full()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap(px(8.0))
                                                 .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .font_family(mono.clone())
-                                                        .text_color(p.text_primary)
-                                                        .truncate()
-                                                        .child(unit.name.clone()),
+                                                    h_flex()
+                                                        .gap(px(9.0))
+                                                        .items_center()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(status_dot(dot))
+                                                        .child(
+                                                            v_flex()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .font_family(mono.clone())
+                                                                        .text_color(p.text_primary)
+                                                                        .truncate()
+                                                                        .child(unit.name.clone()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(p.text_muted)
+                                                                        .truncate()
+                                                                        .child(unit.description.clone()),
+                                                                ),
+                                                        ),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_xs()
                                                         .text_color(p.text_muted)
-                                                        .truncate()
-                                                        .child(unit.description.clone()),
+                                                        .flex_shrink_0()
+                                                        .child(unit.unit_file_state.clone()),
                                                 ),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap(px(6.0))
-                                                .flex_shrink_0()
-                                                .child(pill(
-                                                    unit.unit_file_state.clone(),
-                                                    p.surface_elevated,
-                                                    p.text_muted,
-                                                ))
-                                                .child(pill(unit.active_state.clone(), st_bg, st_fg)),
                                         ),
-                                ),
-                        );
-                    }
-                    rows
-                }))
-                .when_some(selected, |this, unit| {
+                                );
+                            }
+                            rows
+                        }),
+                ),
+        )
+        // RIGHT OPEN WIDE JOURNAL & CONTROL CANVAS
+        .child(
+            div()
+                .id("svc-ins-scroll")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(p.bg_canvas)
+                .overflow_y_scroll()
+                .px(px(36.0))
+                .py(px(28.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(if let Some(unit) = selected {
                     let u_start = unit.name.clone();
                     let u_stop = unit.name.clone();
                     let u_restart = unit.name.clone();
@@ -306,15 +394,8 @@ pub fn render_services(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl
                     let scope = unit.scope;
                     let enabled = unit.is_enabled();
 
-                    let mut log_box = v_flex()
-                        .w_full()
-                        .p(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(p.input_bg)
-                        .border_1()
-                        .border_color(p.border_subtle)
-                        .gap(px(3.0));
-                    for line in shell.selected_unit_logs.iter().take(28) {
+                    let mut log_box = v_flex().w_full().gap(px(3.0));
+                    for line in shell.selected_unit_logs.iter().take(32) {
                         log_box = log_box.child(
                             div()
                                 .text_xs()
@@ -325,84 +406,112 @@ pub fn render_services(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl
                         );
                     }
 
-                    this.child(
-                        card(p, pad).w(px(390.0)).flex_shrink_0().child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(860.0))
+                        .gap(px(20.0))
+                        .child(
                             v_flex()
-                                .gap(px(10.0))
+                                .gap(px(8.0))
+                                .pb(px(16.0))
+                                .border_b_1()
+                                .border_color(p.hairline)
                                 .child(
-                                    v_flex()
-                                        .gap(px(3.0))
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .font_family(mono.clone())
-                                                .text_color(p.text_primary)
-                                                .child(unit.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.text_muted)
-                                                .child(unit.description.clone()),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.0))
-                                        .flex_wrap()
-                                        .child(
-                                            Button::new("unit-start")
-                                                .xsmall()
-                                                .primary()
-                                                .icon(IconName::Play)
-                                                .label("Start")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.run_systemd_action(&u_start, scope, "start", cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("unit-stop")
-                                                .xsmall()
-                                                .outline()
-                                                .icon(IconName::Square)
-                                                .label("Stop")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.run_systemd_action(&u_stop, scope, "stop", cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("unit-restart")
-                                                .xsmall()
-                                                .outline()
-                                                .icon(IconName::RotateCw)
-                                                .label("Restart")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.run_systemd_action(&u_restart, scope, "restart", cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("unit-en")
-                                                .xsmall()
-                                                .outline()
-                                                .label(if enabled { "Disable" } else { "Enable" })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let act = if enabled { "disable" } else { "enable" };
-                                                    this.run_systemd_action(&u_toggle, scope, act, cx);
-                                                })),
-                                        ),
+                                    div()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_family(mono.clone())
+                                        .text_color(p.text_primary)
+                                        .child(unit.name.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text_muted)
-                                        .child("RECENT JOURNAL LOGS"),
+                                        .child(unit.description.clone()),
                                 )
-                                .child(log_box),
-                        ),
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .pt(px(4.0))
+                                        .flex_wrap()
+                                        .child(
+                                            veyra_btn(
+                                                "unit-start",
+                                                "Start",
+                                                Some(IconName::Play),
+                                                BtnTone::Accent,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.run_systemd_action(&u_start, scope, "start", cx);
+                                            })),
+                                        )
+                                        .child(
+                                            veyra_btn(
+                                                "unit-stop",
+                                                "Stop",
+                                                Some(IconName::Square),
+                                                BtnTone::Subtle,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.run_systemd_action(&u_stop, scope, "stop", cx);
+                                            })),
+                                        )
+                                        .child(
+                                            veyra_btn(
+                                                "unit-restart",
+                                                "Restart",
+                                                Some(IconName::RotateCw),
+                                                BtnTone::Subtle,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.run_systemd_action(&u_restart, scope, "restart", cx);
+                                            })),
+                                        )
+                                        .child(
+                                            veyra_btn(
+                                                "unit-en",
+                                                if enabled { "Disable" } else { "Enable" },
+                                                None,
+                                                BtnTone::Subtle,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let act = if enabled { "disable" } else { "enable" };
+                                                this.run_systemd_action(&u_toggle, scope, act, cx);
+                                            })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(8.0))
+                                .child(section_heading("Journal logs", p))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .p(px(10.0))
+                                        .rounded(px(6.0))
+                                        .bg(p.bg_input)
+                                        .border_1()
+                                        .border_color(p.hairline)
+                                        .child(log_box),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    empty_state(
+                        "No service selected",
+                        "Select a systemd unit on the left to inspect its logs and controls.",
+                        p,
                     )
+                    .into_any_element()
                 }),
+                ),
         )
         .into_any_element()
 }

@@ -1,18 +1,21 @@
 use crate::shell::VeyraShell;
 use crate::state::AppImageFilter;
-use crate::widgets::{card, empty_state, filter_chip, meta_row, pill};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
+use crate::widgets::{
+    BtnTone, empty_state, meta_row, section_heading, segment_item, segmented_track, status_dot,
+    tag, veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input, veyra_toggle,
+};
+use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use veyra_appimage::{AppImageStatus, SandboxMode, UpdateMethod};
 use veyra_core::format_bytes;
 
-pub fn render_appimages(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
+pub fn render_appimages(
+    shell: &VeyraShell,
+    window: &Window,
+    cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
     let p = &shell.palette;
-    let pad = shell.config.appearance.density.card_padding();
     let mono = SharedString::from(shell.resolved_mono_font.clone());
     let query = shell.appimage_search.read(cx).value().to_lowercase();
 
@@ -64,396 +67,433 @@ pub fn render_appimages(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
         .map(|g| g.reclaimable_bytes)
         .sum();
 
+    // Full-bleed Lycoris 3-column proportion: Fixed Master List (360px) + Open Centered Detail Canvas
     h_flex()
         .size_full()
-        .gap(px(14.0))
-        .items_start()
-        // Left / Primary AppImage catalog column
+        .overflow_hidden()
+        // LEFT MASTER LIST PANE
         .child(
             v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(12.0))
-                // Filter toolbar
+                .w(px(360.0))
+                .h_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .bg(p.bg_secondary)
+                .border_r_1()
+                .border_color(p.hairline)
+                // Clean stacked header (Row 1: Search + Rescan, Row 2: Segmented filters)
                 .child(
-                    h_flex()
+                    v_flex()
                         .w_full()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            h_flex().gap(px(6.0)).children(AppImageFilter::ALL.into_iter().map(
-                                |f| {
-                                    let count = match f {
-                                        AppImageFilter::All => shell.appimage_report.items.len(),
-                                        AppImageFilter::Managed => {
-                                            shell.appimage_report.managed_count
-                                        }
-                                        AppImageFilter::Inbox => shell.appimage_report.inbox_count,
-                                        AppImageFilter::Duplicates => dup_count,
-                                    };
-                                    filter_chip(
-                                        SharedString::from(format!("ai-tab-{}", f.label())),
-                                        format!("{} ({})", f.label(), count),
-                                        shell.appimage_filter == f,
-                                        p,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.appimage_filter = f;
-                                        cx.notify();
-                                    }))
-                                },
-                            )),
-                        )
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .gap(px(8.0))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .flex_shrink_0()
                         .child(
                             h_flex()
-                                .gap(px(8.0))
+                                .w_full()
+                                .gap(px(6.0))
                                 .items_center()
-                                .child(div().w(px(210.0)).child(Input::new(&shell.appimage_search).small()))
                                 .child(
-                                    Button::new("ai-rescan")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::RefreshCw)
-                                        .label("Rescan")
+                                    div().flex_1().min_w_0().child(veyra_input(
+                                        "ai-search-box",
+                                        &shell.appimage_search,
+                                        Some(IconName::Search),
+                                        window,
+                                        cx,
+                                        p,
+                                    )),
+                                )
+                                .child(
+                                    veyra_icon_btn("ai-rescan", IconName::RefreshCw, false, p)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.rescan_appimages(cx);
                                         })),
                                 ),
+                        )
+                        .child(
+                            segmented_track(p).w_full().children(AppImageFilter::ALL.into_iter().map(|f| {
+                                let count = match f {
+                                    AppImageFilter::All => shell.appimage_report.items.len(),
+                                    AppImageFilter::Managed => shell.appimage_report.managed_count,
+                                    AppImageFilter::Inbox => shell.appimage_report.inbox_count,
+                                    AppImageFilter::Duplicates => dup_count,
+                                };
+                                segment_item(
+                                    SharedString::from(format!("ai-seg-{}", f.label())),
+                                    format!("{} {}", f.label(), count),
+                                    shell.appimage_filter == f,
+                                    p,
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.appimage_filter = f;
+                                    cx.notify();
+                                }))
+                            })),
                         ),
                 )
-                // Duplicate alert banner
-                .when(dup_count > 0 && shell.appimage_filter != AppImageFilter::Managed, |this| {
-                    this.child(
-                        div()
+                // Quiet inline duplicate notice bar
+                .when(dup_count > 0 && shell.appimage_filter != AppImageFilter::Managed, |el| {
+                    el.child(
+                        h_flex()
                             .w_full()
                             .px(px(12.0))
-                            .py(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(p.warning_soft)
-                            .border_1()
-                            .border_color(p.border_subtle)
+                            .py(px(8.0))
+                            .gap(px(8.0))
+                            .bg(p.warning_wash)
+                            .border_b_1()
+                            .border_color(p.hairline)
+                            .justify_between()
+                            .items_center()
+                            .flex_shrink_0()
                             .child(
                                 h_flex()
-                                    .justify_between()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(7.0))
                                     .items_center()
+                                    .child(status_dot(p.warning))
                                     .child(
-                                        h_flex()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .child(
-                                                Icon::new(IconName::TriangleAlert)
-                                                    .size(px(15.0))
-                                                    .text_color(p.warning),
-                                            )
-                                            .child(
-                                                div().text_xs().text_color(p.text_primary).child(
-                                                    format!(
-                                                        "Found {dup_count} app(s) with older/duplicate AppImage copies ({} reclaimable).",
-                                                        format_bytes(dup_reclaim)
-                                                    ),
-                                                ),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("ai-clean-dups")
-                                            .xsmall()
-                                            .outline()
-                                            .label("Remove Old Copies")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.clean_duplicate_appimages(cx);
-                                            })),
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.text_primary)
+                                            .truncate()
+                                            .child(format!(
+                                                "{dup_count} duplicates · {}",
+                                                format_bytes(dup_reclaim)
+                                            )),
                                     ),
+                            )
+                            .child(
+                                veyra_btn_sm(
+                                    "ai-clean-dups",
+                                    "Clean old",
+                                    None,
+                                    BtnTone::Subtle,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clean_duplicate_appimages(cx);
+                                })),
                             ),
                     )
                 })
-                // AppImage list card
-                .child(card(p, 6.0).w_full().child(if filtered.is_empty() {
-                    empty_state(
-                        IconName::Inbox,
-                        "No AppImages match this filter",
-                        "Drop .AppImage files into ~/Applications, ~/AppImages, or ~/Downloads and press Rescan.",
-                        p,
-                    )
-                } else {
-                    let mut list = v_flex().w_full().gap(px(2.0));
-                    for item in &filtered {
-                        let is_sel = selected.as_ref().is_some_and(|s| s.id == item.id);
-                        let item_id = item.id.clone();
-                        let item_for_launch = item.clone();
-                        let item_for_integrate = item.clone();
-                        let update_avail = shell.appimage_updates.get(&item.id);
-                        let is_inbox = item.status == AppImageStatus::InboxUnorganized;
+                // Scrollable hairline AppImage rows
+                .child(
+                    div()
+                        .id("ai-list-scroll")
+                        .flex_1()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .p(px(8.0))
+                        .child(if filtered.is_empty() {
+                            empty_state(
+                                "No AppImages here",
+                                "Drop .AppImage files into ~/Applications or ~/Downloads and press Rescan.",
+                                p,
+                            )
+                        } else {
+                            let mut list = v_flex().w_full().gap(px(2.0));
+                            for item in &filtered {
+                                let is_sel = selected.as_ref().is_some_and(|s| s.id == item.id);
+                                let item_id = item.id.clone();
+                                let item_launch = item.clone();
+                                let item_integrate = item.clone();
+                                let update_avail = shell.appimage_updates.get(&item.id);
+                                let is_inbox = item.status == AppImageStatus::InboxUnorganized;
 
-                        let (st_bg, st_fg) = match item.status {
-                            AppImageStatus::Managed => (p.success_soft, p.success),
-                            AppImageStatus::IntegratedExternal => (p.info_soft, p.info),
-                            AppImageStatus::InboxUnorganized => (p.warning_soft, p.warning),
-                        };
+                                let dot_color = match item.status {
+                                    AppImageStatus::Managed => p.accent,
+                                    AppImageStatus::IntegratedExternal => p.info,
+                                    AppImageStatus::InboxUnorganized => p.warning,
+                                };
 
-                        list = list.child(
-                            div()
-                                .id(SharedString::from(format!("ai-row-{}", item.id)))
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(shell.config.appearance.density.row_padding_y()))
-                                .rounded(px(7.0))
-                                .bg(if is_sel {
-                                    p.surface_active
-                                } else {
-                                    hsla(0., 0., 0., 0.)
-                                })
-                                .hover(|s| s.bg(p.surface_hover))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_appimage(&item_id, window, cx);
-                                }))
-                                .child(
-                                    h_flex()
+                                list = list.child(
+                                    div()
+                                        .id(SharedString::from(format!("ai-row-{}", item.id)))
                                         .w_full()
-                                        .justify_between()
-                                        .items_center()
-                                        .gap(px(10.0))
+                                        .px(px(10.0))
+                                        .py(px(8.0))
+                                        .rounded(px(6.0))
+                                        .bg(if is_sel {
+                                            p.accent_wash
+                                        } else {
+                                            hsla(0., 0., 0., 0.)
+                                        })
+                                        .hover(|s| {
+                                            s.bg(if is_sel {
+                                                p.accent_wash_hover
+                                            } else {
+                                                p.bg_hover
+                                            })
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_appimage(&item_id, window, cx);
+                                        }))
                                         .child(
                                             h_flex()
+                                                .w_full()
+                                                .justify_between()
                                                 .items_center()
                                                 .gap(px(10.0))
-                                                .flex_1()
-                                                .overflow_hidden()
                                                 .child(
-                                                    div()
-                                                        .size(px(30.0))
-                                                        .rounded(px(7.0))
-                                                        .bg(p.surface_elevated)
-                                                        .border_1()
-                                                        .border_color(p.border_subtle)
-                                                        .flex()
+                                                    h_flex()
+                                                        .gap(px(10.0))
                                                         .items_center()
-                                                        .justify_center()
-                                                        .flex_shrink_0()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(status_dot(dot_color))
                                                         .child(
-                                                            Icon::new(if item.overrides.pinned {
-                                                                IconName::StarFill
-                                                            } else {
-                                                                IconName::GalleryVerticalEnd
-                                                            })
-                                                            .size(px(14.0))
-                                                            .text_color(if item.overrides.pinned {
-                                                                p.warning
-                                                            } else {
-                                                                p.text_secondary
-                                                            }),
+                                                            v_flex()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .gap(px(1.5))
+                                                                .child(
+                                                                    h_flex()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .gap(px(6.0))
+                                                                        .items_center()
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .text_size(px(13.0))
+                                                                                .font_weight(FontWeight::MEDIUM)
+                                                                                .text_color(p.text_primary)
+                                                                                .truncate()
+                                                                                .child(item.display_name.clone()),
+                                                                        )
+                                                                        .when(item.supports_zsync(), |el| {
+                                                                            el.child(tag("zsync", p.accent_wash, p.accent))
+                                                                        })
+                                                                        .when_some(update_avail, |el, av| {
+                                                                            if !av.up_to_date {
+                                                                                el.child(tag(
+                                                                                    av.latest_version.clone().unwrap_or_else(|| "Update".into()),
+                                                                                    p.success_wash,
+                                                                                    p.success,
+                                                                                ))
+                                                                            } else {
+                                                                                el
+                                                                            }
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(mono.clone())
+                                                                        .text_color(p.text_muted)
+                                                                        .truncate()
+                                                                        .child(format!(
+                                                                            "{}{}",
+                                                                            item.version
+                                                                                .as_deref()
+                                                                                .map(|v| format!("v{v} · "))
+                                                                                .unwrap_or_default(),
+                                                                            format_bytes(item.size_bytes),
+                                                                        )),
+                                                                ),
                                                         ),
                                                 )
                                                 .child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .overflow_hidden()
-                                                        .gap(px(2.0))
-                                                        .child(
-                                                            h_flex()
-                                                                .items_center()
-                                                                .gap(px(6.0))
-                                                                .child(
-                                                                    div()
-                                                                        .text_sm()
-                                                                        .font_weight(FontWeight::MEDIUM)
-                                                                        .text_color(p.text_primary)
-                                                                        .truncate()
-                                                                        .child(item.display_name.clone()),
+                                                    h_flex()
+                                                        .gap(px(6.0))
+                                                        .items_center()
+                                                        .flex_shrink_0()
+                                                        .when(is_inbox, |el| {
+                                                            let it = item_integrate.clone();
+                                                            el.child(
+                                                                veyra_btn_sm(
+                                                                    SharedString::from(format!("ai-int-{}", item.id)),
+                                                                    "Integrate",
+                                                                    None,
+                                                                    BtnTone::Accent,
+                                                                    p,
                                                                 )
-                                                                .when_some(item.version.clone(), |el, ver| {
-                                                                    el.child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .font_family(mono.clone())
-                                                                            .text_color(p.text_muted)
-                                                                            .child(format!("v{ver}")),
-                                                                    )
-                                                                })
-                                                                .child(pill(item.status.label(), st_bg, st_fg))
-                                                                .when(item.supports_zsync(), |el| {
-                                                                    el.child(pill("zsync Δ", p.accent_soft, p.accent))
-                                                                })
-                                                                .when_some(update_avail, |el, avail| {
-                                                                    if !avail.up_to_date {
-                                                                        el.child(pill(
-                                                                            format!(
-                                                                                "Update {}",
-                                                                                avail.latest_version.as_deref().unwrap_or("")
-                                                                            ),
-                                                                            p.success_soft,
-                                                                            p.success,
-                                                                        ))
-                                                                    } else {
-                                                                        el
-                                                                    }
-                                                                }),
-                                                        )
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.integrate_appimage(it.clone(), cx);
+                                                                })),
+                                                            )
+                                                        })
                                                         .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .font_family(mono.clone())
-                                                                .text_color(p.text_muted)
-                                                                .truncate()
-                                                                .child(item.path.to_string_lossy().to_string()),
+                                                            veyra_icon_btn(
+                                                                SharedString::from(format!("ai-run-{}", item.id)),
+                                                                IconName::Play,
+                                                                false,
+                                                                p,
+                                                            )
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.launch_appimage(&item_launch, cx);
+                                                            })),
                                                         ),
                                                 ),
-                                        )
+                                        ),
+                                );
+                            }
+                            list
+                        }),
+                ),
+        )
+        // RIGHT OPEN CENTERED DETAIL CANVAS
+        .child(
+            div()
+                .id("ai-inspector-scroll")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(p.bg_canvas)
+                .overflow_y_scroll()
+                .px(px(36.0))
+                .py(px(28.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(if let Some(item) = selected {
+                    let avail = shell.appimage_updates.get(&item.id).cloned();
+                    let item_check = item.clone();
+                    let item_apply = item.clone();
+                    let item_launch = item.clone();
+                    let item_integrate = item.clone();
+                    let item_uninstall = item.clone();
+                    let item_rollback = item.clone();
+                    let item_save = item.clone();
+                    let item_pin = item.clone();
+                    let item_extract = item.clone();
+                    let item_dir = item.path.parent().map(|d| d.to_path_buf());
+                    let has_backup = item
+                        .overrides
+                        .rollback_backup
+                        .as_ref()
+                        .is_some_and(|b| b.exists());
+
+                    v_flex()
+                        .w_full()
+                        .max_w(px(680.0))
+                        .gap(px(24.0))
+                        // Header + Actions
+                        .child(
+                            v_flex()
+                                .gap(px(12.0))
+                                .pb(px(18.0))
+                                .border_b_1()
+                                .border_color(p.hairline)
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_start()
+                                        .gap(px(8.0))
                                         .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .flex_shrink_0()
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(17.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.text_primary)
+                                                        .truncate()
+                                                        .child(item.display_name.clone()),
+                                                )
                                                 .child(
                                                     div()
                                                         .text_xs()
-                                                        .font_family(mono.clone())
-                                                        .text_color(p.text_secondary)
-                                                        .child(format_bytes(item.size_bytes)),
-                                                )
-                                                .when(is_inbox, |el| {
-                                                    let it = item_for_integrate.clone();
-                                                    el.child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "ai-int-{}",
-                                                            item.id
-                                                        )))
-                                                        .xsmall()
-                                                        .primary()
-                                                        .label("Integrate")
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.integrate_appimage(it.clone(), cx);
-                                                        })),
-                                                    )
-                                                })
-                                                .child(
-                                                    Button::new(SharedString::from(format!(
-                                                        "ai-run-{}",
-                                                        item.id
-                                                    )))
-                                                    .xsmall()
-                                                    .outline()
-                                                    .icon(IconName::Play)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.launch_appimage(&item_for_launch, cx);
-                                                    })),
+                                                        .text_color(p.text_muted)
+                                                        .child(
+                                                            item.comment
+                                                                .clone()
+                                                                .unwrap_or_else(|| item.kind.label().to_string()),
+                                                        ),
                                                 ),
-                                        ),
-                                ),
-                        );
-                    }
-                    list
-                })),
-        )
-        // Right Inspector Drawer (~365px wide)
-        .when_some(selected, |this, item| {
-            let avail = shell.appimage_updates.get(&item.id).cloned();
-            let item_check = item.clone();
-            let item_apply = item.clone();
-            let item_launch = item.clone();
-            let item_integrate = item.clone();
-            let item_uninstall = item.clone();
-            let item_rollback = item.clone();
-            let item_save = item.clone();
-            let item_pin = item.clone();
-            let item_extract = item.clone();
-            let has_backup = item
-                .overrides
-                .rollback_backup
-                .as_ref()
-                .is_some_and(|b| b.exists());
-
-            this.child(
-                card(p, pad).w(px(365.0)).flex_shrink_0().child(
-                    v_flex()
-                        .w_full()
-                        .gap(px(12.0))
-                        // Header
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .items_start()
-                                .child(
-                                    v_flex()
-                                        .gap(px(3.0))
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text_primary)
-                                                .truncate()
-                                                .child(item.display_name.clone()),
                                         )
                                         .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.text_muted)
-                                                .child(
-                                                    item.comment
-                                                        .clone()
-                                                        .unwrap_or_else(|| item.kind.label().to_string()),
-                                                ),
+                                            veyra_icon_btn(
+                                                "ai-ins-pin",
+                                                if item.overrides.pinned {
+                                                    IconName::StarFill
+                                                } else {
+                                                    IconName::Star
+                                                },
+                                                item.overrides.pinned,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_appimage_pin(&item_pin, cx);
+                                            })),
                                         ),
                                 )
                                 .child(
-                                    Button::new("ai-ins-pin")
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(if item.overrides.pinned {
-                                            IconName::StarFill
-                                        } else {
-                                            IconName::Star
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_appimage_pin(&item_pin, cx);
-                                        })),
-                                ),
-                        )
-                        // Primary actions
-                        .child(
-                            h_flex()
-                                .gap(px(6.0))
-                                .child(
-                                    Button::new("ai-ins-launch")
-                                        .small()
-                                        .primary()
-                                        .icon(IconName::Play)
-                                        .label("Launch")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.launch_appimage(&item_launch, cx);
-                                        })),
-                                )
-                                .when(item.status == AppImageStatus::InboxUnorganized, |el| {
-                                    el.child(
-                                        Button::new("ai-ins-integrate")
-                                            .small()
-                                            .outline()
-                                            .icon(IconName::Plus)
-                                            .label("Integrate")
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .flex_wrap()
+                                        .child(
+                                            veyra_btn(
+                                                "ai-ins-launch",
+                                                "Launch",
+                                                Some(IconName::Play),
+                                                BtnTone::Accent,
+                                                p,
+                                            )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.integrate_appimage(item_integrate.clone(), cx);
+                                                this.launch_appimage(&item_launch, cx);
                                             })),
-                                    )
-                                })
-                                .child(
-                                    Button::new("ai-ins-delete")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::Delete)
-                                        .label("Uninstall")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.uninstall_appimage(item_uninstall.clone(), cx);
-                                        })),
+                                        )
+                                        .when(item.status == AppImageStatus::InboxUnorganized, |el| {
+                                            el.child(
+                                                veyra_btn(
+                                                    "ai-ins-int",
+                                                    "Integrate",
+                                                    Some(IconName::Plus),
+                                                    BtnTone::Subtle,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.integrate_appimage(item_integrate.clone(), cx);
+                                                })),
+                                            )
+                                        })
+                                        .when_some(item_dir, |el, dir| {
+                                            el.child(
+                                                veyra_btn(
+                                                    "ai-ins-folder",
+                                                    "Open folder",
+                                                    None,
+                                                    BtnTone::Subtle,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_folder(&dir, cx);
+                                                })),
+                                            )
+                                        })
+                                        .child(
+                                            veyra_btn(
+                                                "ai-ins-del",
+                                                "Uninstall",
+                                                None,
+                                                BtnTone::Danger,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.uninstall_appimage(item_uninstall.clone(), cx);
+                                            })),
+                                        ),
                                 ),
                         )
-                        // Metadata rows
+                        // Metadata list
                         .child(
                             v_flex()
                                 .w_full()
+                                .child(section_heading("Details", p))
                                 .child(meta_row("Status", item.status.label(), false, &shell.resolved_mono_font, p))
+                                .child(meta_row("Location", item.path.to_string_lossy().to_string(), true, &shell.resolved_mono_font, p))
                                 .child(meta_row("Size", format_bytes(item.size_bytes), true, &shell.resolved_mono_font, p))
                                 .child(meta_row("Format", format!("{} · {}", item.kind.label(), item.arch), true, &shell.resolved_mono_font, p))
                                 .child(meta_row(
@@ -464,7 +504,7 @@ pub fn render_appimages(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                                     p,
                                 ))
                                 .child(meta_row(
-                                    "Update Info",
+                                    "Update source",
                                     item.effective_update_info()
                                         .map(|u| u.display_summary())
                                         .unwrap_or_else(|| "Not configured".into()),
@@ -473,196 +513,184 @@ pub fn render_appimages(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                                     p,
                                 )),
                         )
-                        // Delta Update (zsync) Box
-                        .child(
-                            div()
-                                .w_full()
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(p.surface_elevated)
-                                .border_1()
-                                .border_color(p.border_subtle)
-                                .child(
-                                    v_flex()
-                                        .gap(px(8.0))
-                                        .child(
-                                            h_flex()
-                                                .justify_between()
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(p.text_primary)
-                                                        .child("Binary Delta Updates (zsync)"),
-                                                )
-                                                .child(pill(
-                                                    if item.supports_zsync() {
-                                                        "Delta Ready"
-                                                    } else {
-                                                        "Manual URL"
-                                                    },
-                                                    if item.supports_zsync() {
-                                                        p.accent_soft
-                                                    } else {
-                                                        p.surface_active
-                                                    },
-                                                    if item.supports_zsync() {
-                                                        p.accent
-                                                    } else {
-                                                        p.text_muted
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.text_muted)
-                                                .child("Only changed blocks are downloaded via HTTP Range requests and verified with SHA-1."),
-                                        )
-                                        .when_some(avail.clone(), |el, av| {
-                                            let badge_bg = if av.up_to_date {
-                                                p.success_soft
-                                            } else if av.method == UpdateMethod::ZsyncDelta {
-                                                p.accent_soft
-                                            } else {
-                                                p.warning_soft
-                                            };
-                                            let badge_fg = if av.up_to_date {
-                                                p.success
-                                            } else if av.method == UpdateMethod::ZsyncDelta {
-                                                p.accent
-                                            } else {
-                                                p.warning
-                                            };
-                                            el.child(
-                                                v_flex()
-                                                    .gap(px(4.0))
-                                                    .p(px(8.0))
-                                                    .rounded(px(6.0))
-                                                    .bg(badge_bg)
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(badge_fg)
-                                                            .child(av.summary.clone()),
-                                                    ),
-                                            )
-                                        })
-                                        .when_some(item.overrides.last_delta_saved_bytes, |el, saved| {
-                                            el.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.success)
-                                                    .child(format!(
-                                                        "Last update saved {} via zsync delta.",
-                                                        format_bytes(saved)
-                                                    )),
-                                            )
-                                        })
-                                        .child(
-                                            h_flex()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    Button::new("ai-check-delta")
-                                                        .xsmall()
-                                                        .outline()
-                                                        .icon(IconName::RotateCw)
-                                                        .label("Check Update")
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.check_single_appimage_update(
-                                                                item_check.clone(),
-                                                                cx,
-                                                            );
-                                                        })),
-                                                )
-                                                .when_some(
-                                                    avail.filter(|a| !a.up_to_date),
-                                                    |el, av| {
-                                                        el.child(
-                                                            Button::new("ai-apply-delta")
-                                                                .xsmall()
-                                                                .primary()
-                                                                .label("Apply Delta")
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        this.apply_appimage_update(
-                                                                            item_apply.clone(),
-                                                                            av.clone(),
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                        )
-                                                    },
-                                                )
-                                                .when(has_backup, |el| {
-                                                    el.child(
-                                                        Button::new("ai-rollback")
-                                                            .xsmall()
-                                                            .outline()
-                                                            .icon(IconName::Undo)
-                                                            .label("Rollback")
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.rollback_appimage(
-                                                                        item_rollback.clone(),
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                    )
-                                                }),
-                                        ),
-                                ),
-                        )
-                        // Launch overrides & update source editor
+                        // Binary Delta Updates (zsync)
                         .child(
                             v_flex()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.text_muted)
-                                        .child("LAUNCH & UPDATE OVERRIDES"),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(div().text_xs().text_color(p.text_secondary).child("Update Source (GitHub URL or .zsync)"))
-                                        .child(Input::new(&shell.ai_update_url_input).small()),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(div().text_xs().text_color(p.text_secondary).child("Extra CLI Flags"))
-                                        .child(Input::new(&shell.ai_args_input).small()),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(div().text_xs().text_color(p.text_secondary).child("Environment (KEY=VAL, space-separated)"))
-                                        .child(Input::new(&shell.ai_env_input).small()),
-                                )
+                                .w_full()
+                                .gap(px(10.0))
+                                .pb(px(18.0))
+                                .border_b_1()
+                                .border_color(p.hairline)
                                 .child(
                                     h_flex()
                                         .justify_between()
                                         .items_center()
+                                        .child(section_heading("Binary delta updates (zsync)", p))
+                                        .child(tag(
+                                            if item.supports_zsync() {
+                                                "Delta ready"
+                                            } else {
+                                                "Manual URL"
+                                            },
+                                            if item.supports_zsync() {
+                                                p.accent_wash
+                                            } else {
+                                                p.bg_control
+                                            },
+                                            if item.supports_zsync() {
+                                                p.accent
+                                            } else {
+                                                p.text_muted
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child("Downloads only changed blocks over HTTP Range requests and verifies SHA-1 before atomic swap."),
+                                )
+                                .when_some(avail.clone(), |el, av| {
+                                    let (bg, fg) = if av.up_to_date {
+                                        (p.success_wash, p.success)
+                                    } else if av.method == UpdateMethod::ZsyncDelta {
+                                        (p.accent_wash, p.accent)
+                                    } else {
+                                        (p.warning_wash, p.warning)
+                                    };
+                                    el.child(
+                                        div()
+                                            .px(px(10.0))
+                                            .py(px(7.0))
+                                            .rounded(px(6.0))
+                                            .bg(bg)
+                                            .text_xs()
+                                            .text_color(fg)
+                                            .child(av.summary),
+                                    )
+                                })
+                                .when_some(item.overrides.last_delta_saved_bytes, |el, saved| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.accent)
+                                            .child(format!(
+                                                "Last delta update saved {} of bandwidth.",
+                                                format_bytes(saved)
+                                            )),
+                                    )
+                                })
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
                                         .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.text_secondary)
-                                                .child("--appimage-extract-and-run (No FUSE)"),
+                                            veyra_btn(
+                                                "ai-chk-delta",
+                                                "Check update",
+                                                Some(IconName::RotateCw),
+                                                BtnTone::Subtle,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.check_single_appimage_update(item_check.clone(), cx);
+                                            })),
+                                        )
+                                        .when_some(avail.filter(|a| !a.up_to_date), |el, av| {
+                                            el.child(
+                                                veyra_btn(
+                                                    "ai-apply-delta",
+                                                    "Apply delta",
+                                                    None,
+                                                    BtnTone::Accent,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.apply_appimage_update(
+                                                        item_apply.clone(),
+                                                        av.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                        })
+                                        .when(has_backup, |el| {
+                                            el.child(
+                                                veyra_btn(
+                                                    "ai-rollback",
+                                                    "Rollback",
+                                                    Some(IconName::Undo),
+                                                    BtnTone::Subtle,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.rollback_appimage(item_rollback.clone(), cx);
+                                                })),
+                                            )
+                                        }),
+                                ),
+                        )
+                        // Launcher configuration
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(12.0))
+                                .child(section_heading("Launch configuration", p))
+                                .child(
+                                    v_flex()
+                                        .gap(px(4.0))
+                                        .child(div().text_xs().text_color(p.text_secondary).child("Update URL (GitHub repo or .zsync)"))
+                                        .child(veyra_input(
+                                            "ai-inp-url",
+                                            &shell.ai_update_url_input,
+                                            None,
+                                            window,
+                                            cx,
+                                            p,
+                                        )),
+                                )
+                                .child(
+                                    v_flex()
+                                        .gap(px(4.0))
+                                        .child(div().text_xs().text_color(p.text_secondary).child("CLI arguments"))
+                                        .child(veyra_input(
+                                            "ai-inp-args",
+                                            &shell.ai_args_input,
+                                            None,
+                                            window,
+                                            cx,
+                                            p,
+                                        )),
+                                )
+                                .child(
+                                    v_flex()
+                                        .gap(px(4.0))
+                                        .child(div().text_xs().text_color(p.text_secondary).child("Environment variables"))
+                                        .child(veyra_input(
+                                            "ai-inp-env",
+                                            &shell.ai_env_input,
+                                            None,
+                                            window,
+                                            cx,
+                                            p,
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .py(px(6.0))
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            v_flex()
+                                                .child(div().text_xs().text_color(p.text_primary).child("Run without FUSE"))
+                                                .child(div().text_xs().text_color(p.text_muted).child("--appimage-extract-and-run")),
                                         )
                                         .child(
-                                            Switch::new("ai-extract-switch")
-                                                .checked(item.overrides.extract_and_run)
-                                                .on_click(cx.listener(move |this, checked, _, cx| {
+                                            veyra_toggle("ai-extract-tog", item.overrides.extract_and_run, p)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.set_appimage_extract_and_run(
                                                         &item_extract,
-                                                        *checked,
+                                                        !item_extract.overrides.extract_and_run,
                                                         cx,
                                                     );
                                                 })),
@@ -670,14 +698,19 @@ pub fn render_appimages(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                                 )
                                 .child(
                                     v_flex()
-                                        .gap(px(4.0))
+                                        .gap(px(6.0))
                                         .child(div().text_xs().text_color(p.text_secondary).child("Sandbox"))
-                                        .child(h_flex().gap(px(6.0)).children(
+                                        .child(h_flex().child(segmented_track(p).children(
                                             SandboxMode::ALL.into_iter().map(|mode| {
                                                 let it = item.clone();
-                                                filter_chip(
-                                                    SharedString::from(format!("sb-{}", mode.label())),
-                                                    mode.label(),
+                                                let lbl = match mode {
+                                                    SandboxMode::None => "Off",
+                                                    SandboxMode::Bubblewrap => "Bubblewrap",
+                                                    SandboxMode::Firejail => "Firejail",
+                                                };
+                                                segment_item(
+                                                    SharedString::from(format!("sb-{lbl}")),
+                                                    lbl,
                                                     item.overrides.sandbox == mode,
                                                     p,
                                                 )
@@ -685,20 +718,32 @@ pub fn render_appimages(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                                                     this.set_appimage_sandbox(&it, mode, cx);
                                                 }))
                                             }),
-                                        )),
+                                        ))),
                                 )
                                 .child(
-                                    Button::new("ai-save-overrides")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::Check)
-                                        .label("Save & Update .desktop")
+                                    h_flex().pt(px(4.0)).child(
+                                        veyra_btn(
+                                            "ai-save-ov",
+                                            "Save & update launcher",
+                                            Some(IconName::Check),
+                                            BtnTone::Subtle,
+                                            p,
+                                        )
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.save_appimage_inspector_inputs(item_save.clone(), cx);
                                         })),
+                                    ),
                                 ),
-                        ),
+                        )
+                        .into_any_element()
+                } else {
+                    empty_state(
+                        "No AppImage selected",
+                        "Choose an AppImage on the left to inspect its metadata, delta updates, and launch flags.",
+                        p,
+                    )
+                    .into_any_element()
+                }),
                 ),
-            )
-        })
+        )
 }
