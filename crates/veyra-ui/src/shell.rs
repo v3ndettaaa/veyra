@@ -27,8 +27,10 @@ use veyra_core::{
     format_bytes, run_streaming, spawn_detached,
 };
 use veyra_packages::{
-    InstalledPackage, PackageInventory, PackageSource, PendingUpdate, UpgradeAction,
-    check_all_updates, inspect_flatpak_permissions, list_arch_orphans, load_package_inventory,
+    InstalledPackage, PackageInventory, PackageSource, PendingUpdate, StoreApp, StoreCategory,
+    StoreSourceFilter, UpgradeAction, cache_store_icon, check_all_updates, fetch_store_browse,
+    inspect_flatpak_permissions, inspect_store_app, list_arch_orphans, load_package_inventory,
+    search_store,
 };
 use veyra_system::{
     AutostartEntry, BluetoothSnapshot, CleanupTarget, DevicesSnapshot, FontFamilyInfo,
@@ -73,7 +75,7 @@ pub struct VeyraShell {
     pub selected_appimage_id: Option<String>,
     pub appimage_updates: HashMap<String, UpdateAvailability>,
 
-    // Packages & Updates
+    // Packages, Discover App Store & Updates
     pub packages: PackageInventory,
     pub packages_loading: bool,
     pub pkg_filter_mode: PackageFilterMode,
@@ -84,6 +86,17 @@ pub struct VeyraShell {
     pub checking_updates: bool,
     pub updates_checked: bool,
     pub arch_orphans: Vec<String>,
+
+    // Discover App Store
+    pub store_apps: Vec<StoreApp>,
+    pub store_loading: bool,
+    pub store_error: Option<String>,
+    pub store_category: StoreCategory,
+    pub store_source_filter: StoreSourceFilter,
+    pub selected_store_app_id: Option<String>,
+    pub store_search: Entity<InputState>,
+    pub store_search_epoch: u64,
+    pub store_list_scroll: UniformListScrollHandle,
 
     // Services & Startup
     pub service_tab: ServiceTab,
@@ -219,6 +232,15 @@ impl VeyraShell {
         let font_preview_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Type custom text to preview live…")
         });
+        let store_search = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Search apps & packages…");
+            if let Ok(q) = std::env::var("VEYRA_STORE_QUERY")
+                && !q.trim().is_empty()
+            {
+                st.set_value(q, window, cx);
+            }
+            st
+        });
 
         let volume_slider = cx.new(|_| {
             SliderState::new()
@@ -253,6 +275,33 @@ impl VeyraShell {
                     cx.notify();
                 }
                 _ => {}
+            }
+        }));
+        subs.push(cx.subscribe_in(&store_search, window, |this, _, ev: &InputEvent, _, cx| {
+            match ev {
+                InputEvent::Change => {
+                    this.store_search_epoch = this.store_search_epoch.wrapping_add(1);
+                    let epoch = this.store_search_epoch;
+                    this.store_list_scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                    cx.spawn(async move |weak, cx| {
+                        Timer::after(Duration::from_millis(380)).await;
+                        let _ = weak.update(cx, |shell, cx| {
+                            if shell.store_search_epoch == epoch {
+                                shell.refresh_discover(false, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.store_search_epoch = this.store_search_epoch.wrapping_add(1);
+                    this.refresh_discover(false, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
             }
         }));
         subs.push(cx.subscribe_in(&font_hub_search, window, |this, _, ev: &InputEvent, _, cx| {
@@ -355,6 +404,7 @@ impl VeyraShell {
             .to_lowercase()
             .as_str()
         {
+            "discover" | "store" => NavSection::Discover,
             "appimages" => NavSection::AppImages,
             "applications" | "apps" => NavSection::Applications,
             "fonts" => NavSection::Fonts,
@@ -413,6 +463,17 @@ impl VeyraShell {
             SpecimenPreset::Latin
         };
 
+        let initial_store_source = match std::env::var("VEYRA_STORE_SOURCE")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
+            "official" | "pacman" => StoreSourceFilter::Official,
+            "aur" => StoreSourceFilter::Aur,
+            "flathub" | "flatpak" => StoreSourceFilter::Flathub,
+            _ => StoreSourceFilter::All,
+        };
+
         let mut shell = Self {
             config,
             distro,
@@ -443,6 +504,15 @@ impl VeyraShell {
             checking_updates: false,
             updates_checked: false,
             arch_orphans: Vec::new(),
+            store_apps: Vec::new(),
+            store_loading: false,
+            store_error: None,
+            store_category: StoreCategory::Popular,
+            store_source_filter: initial_store_source,
+            selected_store_app_id: None,
+            store_search,
+            store_search_epoch: 0,
+            store_list_scroll: UniformListScrollHandle::new(),
             service_tab: ServiceTab::System,
             service_filter: ServiceFilter::All,
             system_units: Vec::new(),
@@ -532,6 +602,9 @@ impl VeyraShell {
         if shell.font_hub_tab == FontHubTab::Google {
             shell.load_google_catalog(false, cx);
         }
+        if shell.active_section == NavSection::Discover {
+            shell.refresh_discover(false, cx);
+        }
         if shell.config.general.auto_check_updates {
             shell.trigger_check_updates(cx);
         }
@@ -583,6 +656,9 @@ impl VeyraShell {
                 self.load_google_catalog(false, cx);
             }
         }
+        if section == NavSection::Discover && self.store_apps.is_empty() && !self.store_loading {
+            self.refresh_discover(false, cx);
+        }
         cx.notify();
     }
 
@@ -625,6 +701,7 @@ impl VeyraShell {
         match dialog.action {
             ConfirmAction::UninstallAppImage(item) => self.uninstall_appimage(*item, cx),
             ConfirmAction::CleanDuplicateAppImages => self.clean_duplicate_appimages(cx),
+            ConfirmAction::InstallPackage(act) => self.run_upgrade_action(act, cx),
             ConfirmAction::UninstallPackage(act) => self.run_upgrade_action(act, cx),
             ConfirmAction::RunCleanup(target) => self.run_cleanup(target, cx),
             ConfirmAction::RemoveArchOrphans => self.remove_arch_orphans(cx),
@@ -657,6 +734,7 @@ impl VeyraShell {
                 self.reload_connectivity(cx);
                 self.reload_devices(cx);
             }
+            NavSection::Discover => self.refresh_discover(true, cx),
             NavSection::AppImages => self.rescan_appimages(cx),
             NavSection::Applications => self.reload_packages(cx),
             NavSection::Fonts => self.refresh_fonts_tab(cx),
@@ -1297,6 +1375,195 @@ impl VeyraShell {
             },
             cx,
         );
+    }
+
+    // ---------- Discover App Store Actions ----------
+
+    pub fn refresh_discover(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        self.store_search_epoch = self.store_search_epoch.wrapping_add(1);
+        let epoch = self.store_search_epoch;
+        let query = self.store_search.read(cx).value().trim().to_string();
+        let category = self.store_category;
+        let source_filter = self.store_source_filter;
+        let caps = self.capabilities.clone();
+
+        self.store_loading = true;
+        self.store_error = None;
+        self.status_message = if query.is_empty() {
+            format!("Loading {} apps…", category.label())
+        } else {
+            format!("Searching repositories for \"{query}\"…")
+        };
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if query.is_empty() {
+                        fetch_store_browse(category, source_filter, &caps, force_refresh)
+                    } else {
+                        search_store(&query, source_filter, &caps)
+                    }
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+
+            let _ = this.update(cx, |shell, cx| {
+                if shell.store_search_epoch != epoch {
+                    return;
+                }
+                shell.store_loading = false;
+                match res {
+                    Ok(apps) => {
+                        let count = apps.len();
+                        let missing_icons: Vec<(String, String, String)> = apps
+                            .iter()
+                            .filter(|a| a.icon_path.is_none() && a.icon_url.is_some())
+                            .take(24)
+                            .filter_map(|a| {
+                                Some((a.id.clone(), a.pkg_name.clone(), a.icon_url.clone()?))
+                            })
+                            .collect();
+
+                        shell.store_apps = apps;
+                        shell.store_error = None;
+                        shell.status_message = format!("Loaded {count} apps in Discover");
+
+                        let still_valid = shell
+                            .selected_store_app_id
+                            .as_ref()
+                            .is_some_and(|id| shell.store_apps.iter().any(|a| &a.id == id));
+                        if !still_valid {
+                            if let Some(first_id) =
+                                shell.store_apps.first().map(|a| a.id.clone())
+                            {
+                                shell.select_store_app(first_id, cx);
+                            } else {
+                                shell.selected_store_app_id = None;
+                            }
+                        }
+
+                        if !missing_icons.is_empty() {
+                            shell.cache_missing_store_icons(missing_icons, epoch, cx);
+                        }
+                    }
+                    Err(err) => {
+                        shell.store_error = Some(err.clone());
+                        shell.status_message = format!("Discover failed: {err}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cache_missing_store_icons(
+        &mut self,
+        missing: Vec<(String, String, String)>,
+        epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let resolved: Vec<(String, std::path::PathBuf)> = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out = Vec::new();
+                    for (id, pkg_name, url) in missing {
+                        if let Some(path) = cache_store_icon(&pkg_name, &url) {
+                            out.push((id, path));
+                        }
+                    }
+                    out
+                })
+                .await;
+
+            if resolved.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |shell, cx| {
+                if shell.store_search_epoch != epoch {
+                    return;
+                }
+                for (id, path) in resolved {
+                    if let Some(app) = shell.store_apps.iter_mut().find(|a| a.id == id) {
+                        app.icon_path = Some(path);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_store_app(&mut self, id: String, cx: &mut Context<Self>) {
+        self.selected_store_app_id = Some(id.clone());
+        let Some(app) = self.store_apps.iter().find(|a| a.id == id).cloned() else {
+            cx.notify();
+            return;
+        };
+        if !app.details_loaded {
+            let epoch = self.store_search_epoch;
+            cx.spawn(async move |this, cx| {
+                let enriched = cx
+                    .background_executor()
+                    .spawn(async move { inspect_store_app(&app) })
+                    .await;
+                let _ = this.update(cx, |shell, cx| {
+                    if shell.store_search_epoch != epoch {
+                        return;
+                    }
+                    if let Some(slot) = shell.store_apps.iter_mut().find(|a| a.id == id) {
+                        let keep_icon = slot.icon_path.clone();
+                        *slot = enriched;
+                        if slot.icon_path.is_none() {
+                            slot.icon_path = keep_icon;
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn set_store_category(&mut self, category: StoreCategory, cx: &mut Context<Self>) {
+        self.store_category = category;
+        self.store_list_scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
+        self.refresh_discover(false, cx);
+    }
+
+    pub fn set_store_source_filter(&mut self, src: StoreSourceFilter, cx: &mut Context<Self>) {
+        self.store_source_filter = src;
+        self.store_list_scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
+        self.refresh_discover(false, cx);
+    }
+
+    pub fn clear_store_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store_search
+            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        self.store_list_scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
+        self.refresh_discover(false, cx);
+    }
+
+    pub fn open_discover_with_query(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_section = NavSection::Discover;
+        self.store_source_filter = StoreSourceFilter::All;
+        self.store_search
+            .update(cx, |inp, cx| inp.set_value(query, window, cx));
+        self.store_list_scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
+        self.refresh_discover(false, cx);
     }
 
     // ---------- Monitor, Services, Connectivity, Devices, Cleaner ----------
@@ -2116,6 +2383,14 @@ impl VeyraShell {
                 action: CommandAction::Navigate(NavSection::Overview),
             },
             PaletteCommand {
+                id: "nav-discover".into(),
+                title: "Discover & install apps".into(),
+                subtitle: "Search and install from Official repos, AUR, and Flathub".into(),
+                shortcut: Some(("Ctrl", "D")),
+                icon: IconName::Globe,
+                action: CommandAction::Navigate(NavSection::Discover),
+            },
+            PaletteCommand {
                 id: "nav-appimages".into(),
                 title: "Go to AppImages".into(),
                 subtitle: "Organize, integrate & delta-update with zsync".into(),
@@ -2620,6 +2895,7 @@ impl VeyraShell {
                     .child(nav_row(NavSection::Updates, upd_count, cx))
                     // Software group
                     .when(!collapsed, |el| el.child(group_label("Software")))
+                    .child(nav_row(NavSection::Discover, None, cx))
                     .child(nav_row(NavSection::AppImages, ai_count, cx))
                     .child(nav_row(NavSection::Applications, app_count, cx))
                     .child(nav_row(NavSection::Fonts, font_count, cx))
@@ -3633,7 +3909,8 @@ impl Render for VeyraShell {
         // Split-pane views manage their own full-height scrolling columns seamlessly edge-to-edge!
         let full_bleed = matches!(
             self.active_section,
-            NavSection::AppImages
+            NavSection::Discover
+                | NavSection::AppImages
                 | NavSection::Applications
                 | NavSection::Fonts
                 | NavSection::Services
@@ -3642,6 +3919,9 @@ impl Render for VeyraShell {
 
         let active_view: AnyElement = match self.active_section {
             NavSection::Overview => views::overview::render_overview(self, window, cx).into_any_element(),
+            NavSection::Discover => {
+                views::discover::render_discover(self, window, cx).into_any_element()
+            }
             NavSection::AppImages => {
                 views::appimages::render_appimages(self, window, cx).into_any_element()
             }
@@ -3693,6 +3973,9 @@ impl Render for VeyraShell {
             }))
             .on_action(cx.listener(|this, _: &GoOverview, _, cx| {
                 this.navigate(NavSection::Overview, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoDiscover, _, cx| {
+                this.navigate(NavSection::Discover, cx);
             }))
             .on_action(cx.listener(|this, _: &GoAppImages, _, cx| {
                 this.navigate(NavSection::AppImages, cx);

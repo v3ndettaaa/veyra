@@ -172,11 +172,35 @@ pub fn render_applications(
                         .overflow_y_scroll()
                         .p(px(8.0))
                         .child(if filtered.is_empty() {
-                            empty_state(
-                                "No packages match",
-                                "Switch from GUI Apps to All Packages or adjust your search query.",
-                                p,
-                            )
+                            let q_for_discover = query.clone();
+                            v_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(empty_state(
+                                    "No installed apps match",
+                                    "Switch from GUI Apps to All Packages, or search repositories to install it.",
+                                    p,
+                                ).py(px(36.0)))
+                                .when(!q_for_discover.is_empty(), |el| {
+                                    el.child(
+                                        veyra_btn(
+                                            "pkg-jump-discover",
+                                            format!("Search \"{q_for_discover}\" in Discover"),
+                                            Some(IconName::Globe),
+                                            BtnTone::Accent,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_discover_with_query(
+                                                q_for_discover.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                })
+                                .into_any_element()
                         } else {
                             let mut rows = v_flex().w_full().gap(px(1.0));
                             for pkg in &filtered {
@@ -273,7 +297,7 @@ pub fn render_applications(
                                         ),
                                 );
                             }
-                            rows
+                            rows.into_any_element()
                         }),
                 ),
         )

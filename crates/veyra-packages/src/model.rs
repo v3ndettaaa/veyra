@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -76,6 +76,8 @@ pub struct PackageInventory {
     pub counts_by_source: BTreeMap<PackageSource, usize>,
     pub gui_app_count: usize,
     pub total_size_bytes: u64,
+    /// Precomputed O(1) lookup from lowercased package name to index in `packages`.
+    pub index_by_name: HashMap<String, usize>,
 }
 
 impl PackageInventory {
@@ -94,13 +96,17 @@ impl PackageInventory {
         let mut counts_by_source = BTreeMap::new();
         let mut gui_app_count = 0usize;
         let mut total_size_bytes = 0u64;
+        let mut index_by_name = HashMap::with_capacity(packages.len());
 
-        for pkg in &packages {
+        for (idx, pkg) in packages.iter().enumerate() {
             *counts_by_source.entry(pkg.source).or_insert(0) += 1;
             if pkg.is_gui_app {
                 gui_app_count += 1;
             }
             total_size_bytes = total_size_bytes.saturating_add(pkg.size_bytes);
+            index_by_name
+                .entry(pkg.name.to_lowercase())
+                .or_insert(idx);
         }
 
         Self {
@@ -108,7 +114,16 @@ impl PackageInventory {
             counts_by_source,
             gui_app_count,
             total_size_bytes,
+            index_by_name,
         }
+    }
+
+    /// O(1) lookup to check whether a package identifier is already installed.
+    pub fn find_by_pkg_name(&self, pkg_name: &str) -> Option<&InstalledPackage> {
+        let key = pkg_name.to_lowercase();
+        self.index_by_name
+            .get(&key)
+            .and_then(|&idx| self.packages.get(idx))
     }
 }
 

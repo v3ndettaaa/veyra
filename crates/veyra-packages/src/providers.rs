@@ -138,11 +138,35 @@ pub fn build_upgrade_action(source: PackageSource, caps: &SystemCapabilities) ->
             args: vec!["-Syu".into(), "--noconfirm".into()],
             privileged: true,
         }),
-        PackageSource::ArchAur => caps.aur_helper().map(|helper| UpgradeAction {
-            title: format!("Upgrade AUR Packages ({helper})"),
-            program: helper.to_string(),
-            args: vec!["-Sua".into(), "--noconfirm".into()],
-            privileged: false,
+        PackageSource::ArchAur => caps.aur_helper().map(|helper| {
+            let mut args = vec!["-Sua".into(), "--noconfirm".into()];
+            if helper == "paru" {
+                args.push("--skipreview".into());
+            } else {
+                args.extend([
+                    "--answerdiff".into(),
+                    "None".into(),
+                    "--answerclean".into(),
+                    "None".into(),
+                    "--answeredit".into(),
+                    "None".into(),
+                ]);
+            }
+            if caps.pkexec {
+                args.extend([
+                    "--nosudoloop".into(),
+                    "--sudo".into(),
+                    "pkexec".into(),
+                    "--sudoflags".into(),
+                    String::new(),
+                ]);
+            }
+            UpgradeAction {
+                title: format!("Upgrade AUR Packages ({helper})"),
+                program: helper.to_string(),
+                args,
+                privileged: false,
+            }
         }),
         PackageSource::Flatpak => Some(UpgradeAction {
             title: "Upgrade Flatpak Apps & Runtimes".to_string(),

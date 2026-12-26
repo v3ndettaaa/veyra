@@ -7,7 +7,7 @@ pub mod widgets;
 
 pub use shell::VeyraShell;
 pub use state::{
-    CloseOverlay, GoAppImages, GoApps, GoConnectivity, GoDevices, GoFonts, GoMonitor, GoOverview,
-    GoServices, GoSettings, GoStorage, GoUpdates, QuitApp, RefreshActive, ToggleCommandPalette,
-    ToggleSidebar, ToggleTheme,
+    CloseOverlay, GoAppImages, GoApps, GoConnectivity, GoDevices, GoDiscover, GoFonts, GoMonitor,
+    GoOverview, GoServices, GoSettings, GoStorage, GoUpdates, QuitApp, RefreshActive,
+    ToggleCommandPalette, ToggleSidebar, ToggleTheme,
 };

@@ -15,6 +15,7 @@ actions!(
         ToggleTheme,
         ToggleSidebar,
         GoOverview,
+        GoDiscover,
         GoAppImages,
         GoApps,
         GoFonts,
@@ -31,6 +32,7 @@ actions!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavSection {
     Overview,
+    Discover,
     Monitor,
     Services,
     AppImages,
@@ -47,6 +49,7 @@ impl NavSection {
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
+            Self::Discover => "Discover",
             Self::Monitor => "Monitor",
             Self::Services => "Services",
             Self::AppImages => "AppImages",
@@ -63,6 +66,7 @@ impl NavSection {
     pub fn icon(self) -> IconName {
         match self {
             Self::Overview => IconName::LayoutDashboard,
+            Self::Discover => IconName::Globe,
             Self::Monitor => IconName::Cpu,
             Self::Services => IconName::SquareTerminal,
             Self::AppImages => IconName::Inbox,
@@ -286,6 +290,7 @@ pub struct PaletteCommand {
 pub enum ConfirmAction {
     UninstallAppImage(Box<AppImageItem>),
     CleanDuplicateAppImages,
+    InstallPackage(UpgradeAction),
     UninstallPackage(UpgradeAction),
     RunCleanup(CleanupTarget),
     RemoveArchOrphans,
@@ -296,7 +301,10 @@ pub enum ConfirmAction {
 
 impl ConfirmAction {
     pub fn is_destructive(&self) -> bool {
-        !matches!(self, Self::ApplyGtkFont { .. })
+        !matches!(
+            self,
+            Self::ApplyGtkFont { .. } | Self::InstallPackage(_)
+        )
     }
 }
 
