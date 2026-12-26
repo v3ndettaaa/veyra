@@ -4,6 +4,7 @@ use crate::widgets::{
     BtnTone, meta_row, section_heading, segment_item, segmented_track, setting_row, tag,
     veyra_brand_icon, veyra_btn, veyra_input, veyra_toggle,
 };
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -85,14 +86,14 @@ pub fn render_settings(
         )
         .child(
             div()
-                .id(shell.settings_tab.label())
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(p.bg_canvas)
-                .overflow_y_scroll()
                 .px(px(if narrow { 22. } else { 40. }))
                 .py(px(28.0))
+                .overflow_y_scrollbar()
+                .id(shell.settings_tab.label())
                 .child(div().w_full().max_w(px(720.0)).child(content)),
         )
 }

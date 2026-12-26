@@ -5,7 +5,7 @@ use crate::widgets::{
     segmented_track, status_dot, tag, veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input,
     veyra_toggle,
 };
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -244,11 +244,12 @@ pub fn render_appimages(
                 // Scrollable hairline AppImage rows
                 .child(
                     div()
-                        .id("ai-list-scroll")
                         .flex_1()
+                        .min_h_0()
                         .w_full()
-                        .overflow_y_scroll()
                         .p(px(8.0))
+                        .overflow_y_scrollbar()
+                        .id("ai-list-scroll")
                         .child(if filtered.is_empty() {
                             empty_state(
                                 "No AppImages here",
@@ -414,14 +415,14 @@ pub fn render_appimages(
         // RIGHT OPEN CENTERED DETAIL CANVAS
         .child(
             div()
-                .id("ai-inspector-scroll")
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(p.bg_canvas)
-                .overflow_y_scroll()
                 .px(px(inset))
                 .py(px(28.0))
+                .overflow_y_scrollbar()
+                .id("ai-inspector-scroll")
                 .child(
                     div()
                         .w_full()
@@ -878,11 +879,17 @@ fn org_checkbox(checked: bool, p: &VeyraPalette) -> Div {
         })
 }
 
-pub fn render_organize_modal(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
+pub fn render_organize_modal(
+    shell: &VeyraShell,
+    window: &Window,
+    cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
     let p = &shell.palette;
     let mono = SharedString::from(shell.resolved_mono_font.clone());
     let plan = &shell.organize_plan;
     let sel = &shell.organize_selection;
+    let modal_max_h = (f32::from(window.viewport_size().height) - 64.0).clamp(400.0, 740.0);
+    let body_max_h = (modal_max_h - 134.0).max(240.0);
 
     let mig_total = plan.migrate_items.len();
     let mig_selected = sel.migrate_ids.len();
@@ -1341,18 +1348,16 @@ pub fn render_organize_modal(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -
         );
     }
 
-    let card = div()
+    let card = v_flex()
         .id("organize-card")
         .w(px(620.0))
-        .max_h(px(760.0))
+        .max_h(px(modal_max_h))
         .rounded(px(12.0))
         .bg(p.bg_elevated)
         .border_1()
         .border_color(p.border_control_hover)
         .shadow_lg()
         .overflow_hidden()
-        .flex()
-        .flex_col()
         .on_click(|_, _, cx| cx.stop_propagation())
         // Header
         .child(
@@ -1416,25 +1421,16 @@ pub fn render_organize_modal(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -
                         })),
                 ),
         )
-        // Scrollable Body with crisp vertical scrollbar
+        // Scrollable Body with definite max-height & native gpui-kit vertical scrollbar
         .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
+            v_flex()
                 .w_full()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id("organize-body-scroll")
-                        .size_full()
-                        .track_scroll(&shell.organize_scroll)
-                        .overflow_y_scroll()
-                        .px(px(20.0))
-                        .py(px(16.0))
-                        .child(body),
-                )
-                .child(Scrollbar::vertical(&shell.organize_scroll)),
+                .max_h(px(body_max_h))
+                .px(px(20.0))
+                .py(px(16.0))
+                .overflow_y_scrollbar()
+                .id("organize-body-scroll")
+                .child(body),
         )
         // Footer
         .child(
@@ -1510,6 +1506,7 @@ pub fn render_organize_modal(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -
         .id("organize-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
         .bg(rgba(0x00000084))
         .flex()
         .items_center()

@@ -7,7 +7,7 @@ use crate::widgets::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
@@ -87,7 +87,6 @@ pub struct VeyraShell {
     pub organize_modal_open: bool,
     pub organize_anim_epoch: usize,
     pub organize_running: bool,
-    pub organize_scroll: ScrollHandle,
     pub latest_migration_backup: Option<MigrationBackupSummary>,
     auto_open_organize_once: bool,
 
@@ -528,7 +527,6 @@ impl VeyraShell {
             organize_modal_open: false,
             organize_anim_epoch: 0,
             organize_running: false,
-            organize_scroll: ScrollHandle::new(),
             latest_migration_backup: None,
             auto_open_organize_once: std::env::var("VEYRA_OPEN_ORGANIZE").is_ok(),
             packages: PackageInventory::default(),
@@ -3485,12 +3483,13 @@ impl VeyraShell {
             .child(
                 v_flex()
                     .w_full()
-                    .id("nav-scroll")
+                    .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .px(px(8.0))
                     .py(px(10.0))
                     .gap(px(2.0))
+                    .overflow_y_scrollbar()
+                    .id("nav-scroll")
                     // Top primary items (just like Lycoris Inbox / Search)
                     .child(nav_row(NavSection::Overview, None, cx))
                     .child(nav_row(NavSection::Updates, upd_count, cx))
@@ -3828,7 +3827,7 @@ impl VeyraShell {
                 el.child(hairline_bar(pct, p.accent, p, 3.0))
             })
             .child(
-                div()
+                v_flex()
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -3839,9 +3838,11 @@ impl VeyraShell {
                     .border_color(p.hairline)
                     .overflow_hidden()
                     .child(
-                        div()
+                        v_flex()
                             .id("drawer-log-scroll")
-                            .size_full()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
                             .px(px(10.0))
                             .py(px(8.0))
                             .track_scroll(&self.drawer_scroll)
@@ -3890,7 +3891,7 @@ impl VeyraShell {
                                         }),
                                 )
                             })
-                            .child(log_col),
+                            .child(log_col.flex_none()),
                     )
                     .child(Scrollbar::vertical(&self.drawer_scroll)),
             )
@@ -4246,7 +4247,11 @@ impl VeyraShell {
                             )
                             .child(keycap("Esc", p)),
                     )
-                    .child(list)
+                    .child(
+                        list.max_h(px(400.0))
+                            .overflow_y_scrollbar()
+                            .id("palette-list-scroll"),
+                    )
                     .child(
                         h_flex()
                             .w_full()
@@ -4296,6 +4301,7 @@ impl VeyraShell {
             .id("palette-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(rgba(0x0000007A))
             .flex()
             .items_start()
@@ -4489,6 +4495,7 @@ impl VeyraShell {
             .id("confirm-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(rgba(0x00000084))
             .flex()
             .items_center()
@@ -4649,15 +4656,15 @@ impl Render for VeyraShell {
                                     .into_any_element()
                             } else {
                                 div()
-                                    .id(self.active_section.title())
                                     .bg(p.bg_canvas)
                                     .flex_1()
                                     .min_h_0()
                                     .min_w_0()
                                     .w_full()
-                                    .overflow_y_scroll()
                                     .px(px(if window.viewport_size().width < px(1060.) { 22. } else { 36. }))
                                     .py(px(24.0))
+                                    .overflow_y_scrollbar()
+                                    .id(self.active_section.title())
                                     .child(
                                         div()
                                             .w_full()
@@ -4680,7 +4687,7 @@ impl Render for VeyraShell {
             })
             // Floating Organize & Migrate AppImages modal
             .when(self.organize_modal_open, |el| {
-                el.child(views::appimages::render_organize_modal(self, cx))
+                el.child(views::appimages::render_organize_modal(self, window, cx))
             })
             // Floating Confirmation Modal for destructive actions
             .when_some(self.confirm_dialog.as_ref(), |el, dialog| {

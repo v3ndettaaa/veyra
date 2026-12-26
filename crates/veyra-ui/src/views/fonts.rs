@@ -7,7 +7,7 @@ use crate::widgets::{
     BtnTone, empty_state, meta_row, section_heading, segment_item, segmented_track, status_dot,
     tag, veyra_btn, veyra_icon_btn, veyra_input,
 };
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, h_flex, v_flex};
@@ -158,14 +158,14 @@ pub fn render_fonts(
         // RIGHT TYPOGRAPHY STUDIO CANVAS
         .child(
             div()
-                .id("font-studio-scroll")
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(p.bg_canvas)
-                .overflow_y_scroll()
                 .px(px(inset))
                 .py(px(28.0))
+                .overflow_y_scrollbar()
+                .id("font-studio-scroll")
                 .child(div().w_full().max_w(px(740.0)).child(right_detail)),
         )
 }

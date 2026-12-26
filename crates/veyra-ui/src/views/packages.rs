@@ -4,6 +4,7 @@ use crate::widgets::{
     BtnTone, app_icon_view, empty_state, meta_row, section_heading, segment_item, segmented_track,
     tag, veyra_btn, veyra_icon_btn, veyra_input,
 };
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -166,11 +167,12 @@ pub fn render_applications(
                 // Scrollable rows
                 .child(
                     div()
-                        .id("pkg-list-scroll")
                         .flex_1()
+                        .min_h_0()
                         .w_full()
-                        .overflow_y_scroll()
                         .p(px(8.0))
+                        .overflow_y_scrollbar()
+                        .id("pkg-list-scroll")
                         .child(if filtered.is_empty() {
                             let q_for_discover = query.clone();
                             v_flex()
@@ -304,14 +306,14 @@ pub fn render_applications(
         // RIGHT OPEN CENTERED DETAIL CANVAS
         .child(
             div()
-                .id("pkg-inspector-scroll")
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(p.bg_canvas)
-                .overflow_y_scroll()
                 .px(px(inset))
                 .py(px(28.0))
+                .overflow_y_scrollbar()
+                .id("pkg-inspector-scroll")
                 .child(
                     div()
                         .w_full()

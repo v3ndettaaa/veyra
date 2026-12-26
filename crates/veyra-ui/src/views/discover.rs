@@ -4,7 +4,7 @@ use crate::widgets::{
     BtnTone, app_icon_view, empty_state, meta_row, section_heading, segment_item, segmented_track,
     tag, veyra_btn, veyra_icon_btn, veyra_input,
 };
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -295,14 +295,14 @@ pub fn render_discover(
         // RIGHT APP INSPECTOR CANVAS
         .child(
             div()
-                .id("store-detail-scroll")
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(p.bg_canvas)
-                .overflow_y_scroll()
                 .px(px(inset))
                 .py(px(28.0))
+                .overflow_y_scrollbar()
+                .id("store-detail-scroll")
                 .child(div().w_full().max_w(px(740.0)).child(right_detail)),
         )
 }

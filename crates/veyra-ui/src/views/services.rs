@@ -117,11 +117,13 @@ pub fn render_services(
             .child(header)
             .child(
                 div()
-                    .id("auto-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .min_h_0()
+                    .w_full()
                     .px(px(36.0))
                     .py(px(28.0))
+                    .overflow_y_scrollbar()
+                    .id("auto-scroll")
                     .child(
                         div()
                             .w_full()
@@ -289,11 +291,12 @@ pub fn render_services(
                 )
                 .child(
                     div()
-                        .id("svc-list-scroll")
                         .flex_1()
+                        .min_h_0()
                         .w_full()
-                        .overflow_y_scroll()
                         .p(px(8.0))
+                        .overflow_y_scrollbar()
+                        .id("svc-list-scroll")
                         .child(if filtered.is_empty() {
                             empty_state("No matching units", "Try changing the state filter.", p)
                         } else {
@@ -390,14 +393,14 @@ pub fn render_services(
         // RIGHT OPEN WIDE JOURNAL & CONTROL CANVAS
         .child(
             div()
-                .id("svc-ins-scroll")
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(p.bg_canvas)
-                .overflow_y_scroll()
                 .px(px(inset))
                 .py(px(28.0))
+                .overflow_y_scrollbar()
+                .id("svc-ins-scroll")
                 .child(div().w_full().flex().child(if let Some(unit) = selected {
                     let u_start = unit.name.clone();
                     let u_stop = unit.name.clone();
@@ -610,6 +613,7 @@ pub fn render_services(
                                         .border_1()
                                         .border_color(p.hairline)
                                         .overflow_y_scrollbar()
+                                        .id("svc-log-scroll")
                                         .child(log_box),
                                 ),
                         )
