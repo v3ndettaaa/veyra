@@ -2,7 +2,7 @@ use gpui_kit::actions;
 use gpui_kit::component::IconName;
 use std::collections::VecDeque;
 use veyra_appimage::AppImageItem;
-use veyra_packages::{PackageSource, UpgradeAction};
+use veyra_packages::{PackageSource, UpgradeAction, VeyraReleaseInfo};
 use veyra_system::{
     BlockDisk, CleanupTarget, FirewallBackend, FontFamilyInfo, ServiceScope, SnapshotBackend,
 };
@@ -273,6 +273,7 @@ pub enum CommandAction {
     ToggleTheme,
     RefreshAll,
     CheckUpdates,
+    CheckVeyraUpdate,
     RescanAppImages,
     OpenOrganizeAppImages,
     ImportFonts,
@@ -301,6 +302,8 @@ pub enum ConfirmAction {
     RestoreMigrationBackup,
     InstallPackage(UpgradeAction),
     UninstallPackage(UpgradeAction),
+    ResetFlatpakPermissions { app_id: String, display_name: String },
+    InstallVeyraUpdate(Box<VeyraReleaseInfo>),
     RunCleanup(CleanupTarget),
     RemoveArchOrphans,
     RemoveUserFont(Box<FontFamilyInfo>),
@@ -320,6 +323,8 @@ impl ConfirmAction {
         match self {
             Self::ApplyGtkFont { .. }
             | Self::InstallPackage(_)
+            | Self::ResetFlatpakPermissions { .. }
+            | Self::InstallVeyraUpdate(_)
             | Self::RestoreMigrationBackup
             | Self::EjectDisk(_)
             | Self::CreateSnapshot { .. }

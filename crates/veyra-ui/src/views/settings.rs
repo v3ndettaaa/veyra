@@ -1,14 +1,15 @@
 use crate::shell::VeyraShell;
 use crate::state::{ConfirmAction, ConfirmDialog, NavSection, SettingsTab};
 use crate::widgets::{
-    BtnTone, meta_row, section_heading, segment_item, segmented_track, setting_row, tag,
-    veyra_brand_icon, veyra_btn, veyra_input, veyra_toggle,
+    BtnTone, meta_row, section_heading, segment_item, segmented_track, setting_row, status_dot,
+    tag, veyra_brand_icon, veyra_btn, veyra_btn_sm, veyra_input, veyra_toggle,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use veyra_core::{AccentPreset, ThemePreference, UiDensity, VeyraConfig};
+use veyra_packages::{SelfUpdateTarget, VeyraUpdateStatus};
 use veyra_theme::accent_swatch_color;
 
 pub fn render_settings(
@@ -79,6 +80,12 @@ pub fn render_settings(
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settings_tab = tab;
+                            if tab == SettingsTab::About
+                                && this.veyra_update_status.is_none()
+                                && !this.veyra_update_checking
+                            {
+                                this.check_veyra_self_update(cx);
+                            }
                             cx.notify();
                         }))
                         .child(tab.label())
@@ -982,7 +989,7 @@ fn render_system_tab(
 fn render_about_tab(
     shell: &VeyraShell,
     window: &Window,
-    _cx: &mut Context<VeyraShell>,
+    cx: &mut Context<VeyraShell>,
 ) -> impl IntoElement {
     let p = &shell.palette;
     v_flex()
@@ -1010,6 +1017,230 @@ fn render_about_tab(
                             "GPU-accelerated Linux Control Center & AppImage Hub · Rust + GPUI",
                         )),
                 ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(10.0))
+                .child(section_heading("Software update", p))
+                .child({
+                    let target_note = match &shell.veyra_update_target {
+                        SelfUpdateTarget::UserWritable(path) => {
+                            format!("Install path: {}", path.display())
+                        }
+                        SelfUpdateTarget::SystemManaged(path) => {
+                            format!("Managed by system package manager ({})", path.display())
+                        }
+                    };
+
+                    let (dot_col, headline, subtitle, badge) =
+                        if let Some(tag_str) = &shell.veyra_update_installed_tag {
+                            (
+                                p.success,
+                                format!("Updated to Veyra {tag_str}"),
+                                "Restart Veyra to launch the new version.".to_string(),
+                                Some((format!("{tag_str} ready"), p.success_wash, p.success)),
+                            )
+                        } else if shell.veyra_update_installing {
+                            (
+                                p.accent,
+                                "Downloading & verifying update…".to_string(),
+                                "Checking SHA-256 checksum and replacing binary safely.".to_string(),
+                                Some(("Installing".into(), p.accent_wash, p.accent)),
+                            )
+                        } else if shell.veyra_update_checking {
+                            (
+                                p.accent,
+                                "Checking GitHub Releases…".to_string(),
+                                target_note.clone(),
+                                None,
+                            )
+                        } else if let Some(err) = &shell.veyra_update_error {
+                            (
+                                p.warning,
+                                "Could not reach GitHub Releases".to_string(),
+                                err.clone(),
+                                Some(("Offline".into(), p.warning_wash, p.warning)),
+                            )
+                        } else if let Some(st) = &shell.veyra_update_status {
+                            match st {
+                                VeyraUpdateStatus::UpToDate { latest_tag, .. } => (
+                                    p.success,
+                                    "Veyra is up to date".to_string(),
+                                    format!("Latest release: {latest_tag} · {target_note}"),
+                                    Some(("Up to date".into(), p.success_wash, p.success)),
+                                ),
+                                VeyraUpdateStatus::UpdateAvailable { release, .. } => (
+                                    p.accent,
+                                    format!("Veyra {} is available", release.tag),
+                                    if release.published_at.is_empty() {
+                                        target_note.clone()
+                                    } else {
+                                        format!(
+                                            "Released {} · SHA-256 verified · {target_note}",
+                                            release.published_at
+                                        )
+                                    },
+                                    Some((
+                                        format!("{} available", release.tag),
+                                        p.accent_wash,
+                                        p.accent,
+                                    )),
+                                ),
+                            }
+                        } else {
+                            (
+                                p.text_muted,
+                                "Automatic GitHub release check".to_string(),
+                                target_note.clone(),
+                                None,
+                            )
+                        };
+
+                    let avail_release = shell.veyra_update_status.as_ref().and_then(|st| match st {
+                        VeyraUpdateStatus::UpdateAvailable { release, .. } => Some(release.clone()),
+                        _ => None,
+                    });
+                    let can_self_install = matches!(
+                        shell.veyra_update_target,
+                        SelfUpdateTarget::UserWritable(_)
+                    ) && avail_release
+                        .as_ref()
+                        .is_some_and(|r| r.archive_url.is_some());
+
+                    h_flex()
+                        .w_full()
+                        .p(px(14.0))
+                        .rounded(px(8.0))
+                        .bg(p.bg_secondary)
+                        .border_1()
+                        .border_color(p.hairline)
+                        .justify_between()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(3.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .child(status_dot(dot_col))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_primary)
+                                                .child(headline),
+                                        )
+                                        .when_some(badge, |r, (lbl, bg, fg)| {
+                                            r.child(tag(lbl, bg, fg))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .truncate()
+                                        .child(subtitle),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(6.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .when(shell.veyra_update_installed_tag.is_some(), |r| {
+                                    r.child(
+                                        veyra_btn(
+                                            "about-restart-veyra",
+                                            "Restart Veyra",
+                                            Some(IconName::RotateCw),
+                                            BtnTone::Accent,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.restart_veyra(cx);
+                                        })),
+                                    )
+                                })
+                                .when(shell.veyra_update_installed_tag.is_none(), |r| {
+                                    let rel_for_btn = avail_release.clone();
+                                    let notes_for_btn =
+                                        avail_release.as_ref().map(|x| x.html_url.clone());
+                                    r.when_some(notes_for_btn, |el, url| {
+                                        el.child(
+                                            veyra_btn_sm(
+                                                "about-rel-notes",
+                                                "Release notes",
+                                                None,
+                                                BtnTone::Subtle,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_external_url(&url, cx);
+                                            })),
+                                        )
+                                    })
+                                    .when_some(
+                                        rel_for_btn.filter(|_| can_self_install),
+                                        |el, rel| {
+                                            el.child(
+                                                veyra_btn_sm(
+                                                    "about-install-upd",
+                                                    if shell.veyra_update_installing {
+                                                        "Updating…"
+                                                    } else {
+                                                        "Update now"
+                                                    },
+                                                    Some(IconName::ArrowDown),
+                                                    BtnTone::Accent,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !this.veyra_update_installing {
+                                                        this.request_confirm(
+                                                            ConfirmDialog {
+                                                                title: format!(
+                                                                    "Update Veyra to {}?",
+                                                                    rel.tag
+                                                                ),
+                                                                message: "Downloads the official GitHub release, verifies its SHA-256 checksum, and atomically replaces your Veyra binary without changing your settings.".into(),
+                                                                detail: rel.archive_name.clone(),
+                                                                confirm_label: format!(
+                                                                    "Update to {}",
+                                                                    rel.tag
+                                                                ),
+                                                                action: ConfirmAction::InstallVeyraUpdate(Box::new(rel.clone())),
+                                                            },
+                                                            cx,
+                                                        );
+                                                    }
+                                                })),
+                                            )
+                                        },
+                                    )
+                                    .child(
+                                        veyra_btn_sm(
+                                            "about-check-upd",
+                                            if shell.veyra_update_checking {
+                                                "Checking…"
+                                            } else {
+                                                "Check for updates"
+                                            },
+                                            Some(IconName::RefreshCw),
+                                            BtnTone::Subtle,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.check_veyra_self_update(cx);
+                                        })),
+                                    )
+                                }),
+                        )
+                }),
         )
         .child(
             v_flex()

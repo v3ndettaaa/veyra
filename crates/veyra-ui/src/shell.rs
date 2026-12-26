@@ -29,10 +29,12 @@ use veyra_core::{
     format_bytes, run_streaming, spawn_detached,
 };
 use veyra_packages::{
-    InstalledPackage, PackageInventory, PackageSource, PendingUpdate, StoreApp, StoreCategory,
-    StoreSourceFilter, UpgradeAction, cache_store_icon, check_all_updates, fetch_store_browse,
-    inspect_flatpak_permissions, inspect_store_app, list_arch_orphans, load_package_inventory,
-    search_store,
+    FlatpakPermKey, FlatpakPermissionsReport, InstalledPackage, PackageInventory, PackageSource,
+    PendingUpdate, SelfUpdateTarget, StoreApp, StoreCategory, StoreSourceFilter, UpgradeAction,
+    VeyraReleaseInfo, VeyraUpdateStatus, cache_store_icon, check_all_updates, check_veyra_release,
+    detect_self_update_target, download_and_install_veyra_update, fetch_store_browse,
+    inspect_store_app, list_arch_orphans, load_flatpak_permissions, load_package_inventory,
+    reset_flatpak_overrides, search_store, set_flatpak_permission,
 };
 use veyra_system::{
     AutostartEntry, BlockDisk, BluetoothSnapshot, CleanupTarget, DevicesSnapshot, FirewallBackend,
@@ -96,11 +98,19 @@ pub struct VeyraShell {
     pub pkg_filter_mode: PackageFilterMode,
     pub pkg_source_filter: Option<PackageSource>,
     pub selected_pkg_id: Option<String>,
-    pub selected_flatpak_perms: Vec<String>,
+    pub selected_flatpak_report: Option<FlatpakPermissionsReport>,
     pub pending_updates: Vec<PendingUpdate>,
     pub checking_updates: bool,
     pub updates_checked: bool,
     pub arch_orphans: Vec<String>,
+
+    // Built-in Veyra Self-Updater
+    pub veyra_update_status: Option<VeyraUpdateStatus>,
+    pub veyra_update_checking: bool,
+    pub veyra_update_installing: bool,
+    pub veyra_update_installed_tag: Option<String>,
+    pub veyra_update_error: Option<String>,
+    pub veyra_update_target: SelfUpdateTarget,
 
     // Discover App Store
     pub store_apps: Vec<StoreApp>,
@@ -502,6 +512,18 @@ impl VeyraShell {
             _ => StoreSourceFilter::All,
         };
 
+        let initial_pkg_source = match std::env::var("VEYRA_PKG_SOURCE")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
+            "flatpak" => Some(PackageSource::Flatpak),
+            "aur" => Some(PackageSource::ArchAur),
+            "pacman" => Some(PackageSource::PacmanOfficial),
+            "snap" => Some(PackageSource::Snap),
+            _ => None,
+        };
+
         let mut shell = Self {
             config,
             distro,
@@ -532,13 +554,19 @@ impl VeyraShell {
             packages: PackageInventory::default(),
             packages_loading: true,
             pkg_filter_mode: PackageFilterMode::GuiApps,
-            pkg_source_filter: None,
+            pkg_source_filter: initial_pkg_source,
             selected_pkg_id: None,
-            selected_flatpak_perms: Vec::new(),
+            selected_flatpak_report: None,
             pending_updates: Vec::new(),
             checking_updates: false,
             updates_checked: false,
             arch_orphans: Vec::new(),
+            veyra_update_status: None,
+            veyra_update_checking: false,
+            veyra_update_installing: false,
+            veyra_update_installed_tag: None,
+            veyra_update_error: None,
+            veyra_update_target: detect_self_update_target(),
             store_apps: Vec::new(),
             store_loading: false,
             store_error: None,
@@ -647,6 +675,9 @@ impl VeyraShell {
         if shell.active_section == NavSection::Discover {
             shell.refresh_discover(false, cx);
         }
+        if shell.active_section == NavSection::Settings && shell.settings_tab == SettingsTab::About {
+            shell.check_veyra_self_update(cx);
+        }
         if shell.config.general.auto_check_updates {
             shell.trigger_check_updates(cx);
         }
@@ -746,6 +777,10 @@ impl VeyraShell {
             ConfirmAction::RestoreMigrationBackup => self.restore_migration_backup(cx),
             ConfirmAction::InstallPackage(act) => self.run_upgrade_action(act, cx),
             ConfirmAction::UninstallPackage(act) => self.run_upgrade_action(act, cx),
+            ConfirmAction::ResetFlatpakPermissions { app_id, .. } => {
+                self.reset_flatpak_app_overrides(app_id, cx);
+            }
+            ConfirmAction::InstallVeyraUpdate(rel) => self.install_veyra_self_update(*rel, cx),
             ConfirmAction::RunCleanup(target) => self.run_cleanup(target, cx),
             ConfirmAction::RemoveArchOrphans => self.remove_arch_orphans(cx),
             ConfirmAction::RemoveUserFont(fam) => self.remove_installed_user_font(*fam, cx),
@@ -1467,6 +1502,22 @@ impl VeyraShell {
                 shell.packages = inv;
                 shell.packages_loading = false;
                 shell.arch_orphans = orphans;
+                if shell.selected_pkg_id.is_none()
+                    && let Some(first) = shell.packages.packages.iter().find(|p| {
+                        let mode_ok = match shell.pkg_filter_mode {
+                            PackageFilterMode::GuiApps => p.is_gui_app,
+                            PackageFilterMode::ExplicitOnly => p.explicit,
+                            PackageFilterMode::AllPackages => true,
+                        };
+                        mode_ok
+                            && shell
+                                .pkg_source_filter
+                                .is_none_or(|src| p.source == src)
+                    })
+                {
+                    let id = first.id.clone();
+                    shell.select_package(&id, cx);
+                }
                 cx.notify();
             });
         })
@@ -1475,24 +1526,226 @@ impl VeyraShell {
 
     pub fn select_package(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected_pkg_id = Some(id.to_string());
-        self.selected_flatpak_perms.clear();
+        self.selected_flatpak_report = None;
         if let Some(pkg) = self.packages.packages.iter().find(|p| p.id == id).cloned()
             && pkg.source == PackageSource::Flatpak
         {
-            let app_id = pkg.name.clone();
-            cx.spawn(async move |this, cx| {
-                let perms = cx
-                    .background_executor()
-                    .spawn(async move { inspect_flatpak_permissions(&app_id) })
-                    .await;
-                let _ = this.update(cx, |shell, cx| {
-                    shell.selected_flatpak_perms = perms;
-                    cx.notify();
-                });
-            })
-            .detach();
+            self.reload_flatpak_permissions(pkg.name, cx);
         }
         cx.notify();
+    }
+
+    pub fn reload_flatpak_permissions(&mut self, app_id: String, cx: &mut Context<Self>) {
+        let target_id = app_id.clone();
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { load_flatpak_permissions(&app_id) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let still_selected = shell
+                    .selected_pkg_id
+                    .as_ref()
+                    .and_then(|sid| shell.packages.packages.iter().find(|p| &p.id == sid))
+                    .is_some_and(|p| p.name == target_id);
+                if still_selected {
+                    shell.selected_flatpak_report = Some(report);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_flatpak_permission(
+        &mut self,
+        app_id: String,
+        key: FlatpakPermKey,
+        enable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Optimistic immediate toggle for instant UI responsiveness
+        if let Some(rep) = self
+            .selected_flatpak_report
+            .as_mut()
+            .filter(|r| r.app_id == app_id)
+            && let Some(slot) = rep.items.iter_mut().find(|i| i.key == key)
+        {
+            slot.enabled = enable;
+            slot.overridden = true;
+            rep.has_any_user_overrides = true;
+            rep.modified_count = rep.items.iter().filter(|i| i.overridden).count();
+        }
+        self.status_message = format!(
+            "Updating {} for {app_id}…",
+            key.label().to_lowercase()
+        );
+        cx.notify();
+
+        let aid = app_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_flatpak_permission(&aid, key, enable) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_flatpak_permissions(app_id, cx);
+                    }
+                    Err(e) => {
+                        shell.status_message = format!("Flatpak override failed: {e}");
+                        shell.reload_flatpak_permissions(app_id, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_flatpak_app_overrides(&mut self, app_id: String, cx: &mut Context<Self>) {
+        self.status_message = format!("Resetting permissions for {app_id}…");
+        cx.notify();
+        let aid = app_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { reset_flatpak_overrides(&aid) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_flatpak_permissions(app_id, cx);
+                    }
+                    Err(e) => shell.status_message = format!("Reset failed: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_veyra_self_update(&mut self, cx: &mut Context<Self>) {
+        if self.veyra_update_checking {
+            return;
+        }
+        self.veyra_update_checking = true;
+        self.veyra_update_error = None;
+        cx.notify();
+
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { check_veyra_release(&current).map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.veyra_update_checking = false;
+                match res {
+                    Ok(st) => {
+                        if let VeyraUpdateStatus::UpdateAvailable { ref release, .. } = st {
+                            shell.status_message = format!("Veyra {} is available", release.tag);
+                        }
+                        shell.veyra_update_status = Some(st);
+                        shell.veyra_update_error = None;
+                    }
+                    Err(e) => {
+                        shell.veyra_update_error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_veyra_self_update(
+        &mut self,
+        release: VeyraReleaseInfo,
+        cx: &mut Context<Self>,
+    ) {
+        if self.veyra_update_installing {
+            return;
+        }
+        let target_exe = match &self.veyra_update_target {
+            SelfUpdateTarget::UserWritable(p) => p.clone(),
+            SelfUpdateTarget::SystemManaged(p) => {
+                self.status_message = format!(
+                    "Veyra at {} is managed by your system package manager",
+                    p.display()
+                );
+                cx.notify();
+                return;
+            }
+        };
+
+        let tag = release.tag.clone();
+        self.veyra_update_installing = true;
+        self.command_drawer.start(format!("Update Veyra · {tag}"));
+        self.status_message = format!("Downloading Veyra {tag}…");
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+
+        cx.spawn(async move |this, cx| {
+            let handle = cx.background_executor().spawn(async move {
+                download_and_install_veyra_update(&release, &target_exe, |line| {
+                    let _ = tx.send(line);
+                })
+                .map_err(|e| e.to_string())
+            });
+
+            loop {
+                while let Ok(line) = rx.try_recv() {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.command_drawer.push_line(line);
+                        shell.drawer_scroll.scroll_to_bottom();
+                        cx.notify();
+                    });
+                }
+                if handle.is_ready() {
+                    break;
+                }
+                Timer::after(Duration::from_millis(60)).await;
+            }
+
+            let res = handle.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.veyra_update_installing = false;
+                match res {
+                    Ok(_) => {
+                        shell.command_drawer.finish(0);
+                        shell.drawer_scroll.scroll_to_bottom();
+                        shell.veyra_update_installed_tag = Some(tag.clone());
+                        shell.status_message =
+                            format!("Updated to Veyra {tag} — restart to launch");
+                    }
+                    Err(e) => {
+                        shell.command_drawer.push_line(format!("Error: {e}"));
+                        shell.command_drawer.finish(1);
+                        shell.status_message = format!("Self-update failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn restart_veyra(&mut self, cx: &mut Context<Self>) {
+        let exe = match &self.veyra_update_target {
+            SelfUpdateTarget::UserWritable(p) | SelfUpdateTarget::SystemManaged(p) => p.clone(),
+        };
+        match spawn_detached(&exe.to_string_lossy(), &[], &[]) {
+            Ok(()) => cx.quit(),
+            Err(e) => {
+                self.status_message = format!("Could not restart Veyra: {e}");
+                cx.notify();
+            }
+        }
     }
 
     pub fn launch_installed_package(&mut self, pkg: &InstalledPackage, cx: &mut Context<Self>) {
@@ -1518,6 +1771,7 @@ impl VeyraShell {
         }
         self.checking_updates = true;
         self.status_message = "Checking updates…".to_string();
+        self.check_veyra_self_update(cx);
         cx.notify();
 
         let caps = self.capabilities.clone();
@@ -3047,10 +3301,18 @@ impl VeyraShell {
             PaletteCommand {
                 id: "act-check-upd".into(),
                 title: "Check all updates".into(),
-                subtitle: "Poll official repos, AUR, Flatpak, and Snap".into(),
+                subtitle: "Poll official repos, AUR, Flatpak, Snap, and Veyra releases".into(),
                 shortcut: None,
                 icon: IconName::RotateCw,
                 action: CommandAction::CheckUpdates,
+            },
+            PaletteCommand {
+                id: "act-veyra-upd".into(),
+                title: "Check for Veyra app updates".into(),
+                subtitle: "Check GitHub Releases for a newer version of Veyra".into(),
+                shortcut: None,
+                icon: IconName::ArrowDown,
+                action: CommandAction::CheckVeyraUpdate,
             },
             PaletteCommand {
                 id: "act-rescan-ai".into(),
@@ -3145,6 +3407,11 @@ impl VeyraShell {
             CommandAction::CheckUpdates => {
                 self.navigate(NavSection::Updates, cx);
                 self.trigger_check_updates(cx);
+            }
+            CommandAction::CheckVeyraUpdate => {
+                self.settings_tab = SettingsTab::About;
+                self.navigate(NavSection::Settings, cx);
+                self.check_veyra_self_update(cx);
             }
             CommandAction::RescanAppImages => {
                 self.navigate(NavSection::AppImages, cx);

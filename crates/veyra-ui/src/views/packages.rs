@@ -2,7 +2,7 @@ use crate::shell::VeyraShell;
 use crate::state::{ConfirmAction, ConfirmDialog, PackageFilterMode, source_badge_tint};
 use crate::widgets::{
     BtnTone, app_icon_view, empty_state, meta_row, section_heading, segment_item, segmented_track,
-    tag, veyra_btn, veyra_icon_btn, veyra_input,
+    status_dot, tag, veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input, veyra_toggle,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
@@ -10,7 +10,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeSet;
 use veyra_core::format_bytes;
-use veyra_packages::{PackageSource, build_remove_action, build_upgrade_action};
+use veyra_packages::{
+    FlatpakPermGroup, PackageSource, SelfUpdateTarget, VeyraUpdateStatus, build_remove_action,
+    build_upgrade_action,
+};
 
 pub fn render_applications(
     shell: &VeyraShell,
@@ -174,35 +177,45 @@ pub fn render_applications(
                         .overflow_y_scrollbar()
                         .id("pkg-list-scroll")
                         .child(if filtered.is_empty() {
-                            let q_for_discover = query.clone();
-                            v_flex()
-                                .w_full()
-                                .items_center()
-                                .gap(px(12.0))
-                                .child(empty_state(
-                                    "No installed apps match",
-                                    "Switch from GUI Apps to All Packages, or search repositories to install it.",
+                            if shell.packages_loading && shell.packages.packages.is_empty() {
+                                empty_state(
+                                    "Loading applications…",
+                                    "Scanning Pacman, AUR, Flatpak, and Snap packages.",
                                     p,
-                                ).py(px(36.0)))
-                                .when(!q_for_discover.is_empty(), |el| {
-                                    el.child(
-                                        veyra_btn(
-                                            "pkg-jump-discover",
-                                            format!("Search \"{q_for_discover}\" in Discover"),
-                                            Some(IconName::Globe),
-                                            BtnTone::Accent,
-                                            p,
-                                        )
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_discover_with_query(
-                                                q_for_discover.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                })
+                                )
+                                .py(px(36.0))
                                 .into_any_element()
+                            } else {
+                                let q_for_discover = query.clone();
+                                v_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .child(empty_state(
+                                        "No installed apps match",
+                                        "Switch from GUI Apps to All Packages, or search repositories to install it.",
+                                        p,
+                                    ).py(px(36.0)))
+                                    .when(!q_for_discover.is_empty(), |el| {
+                                        el.child(
+                                            veyra_btn(
+                                                "pkg-jump-discover",
+                                                format!("Search \"{q_for_discover}\" in Discover"),
+                                                Some(IconName::Globe),
+                                                BtnTone::Accent,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_discover_with_query(
+                                                    q_for_discover.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }
                         } else {
                             let mut rows = v_flex().w_full().gap(px(1.0));
                             for pkg in &filtered {
@@ -327,6 +340,7 @@ pub fn render_applications(
                         .w_full()
                         .max_w(px(660.0))
                         .gap(px(22.0))
+                        .pb(px(28.0))
                         .child(
                             v_flex()
                                 .gap(px(10.0))
@@ -455,39 +469,235 @@ pub fn render_applications(
                                     el.child(meta_row("Installed", dt, false, &shell.resolved_mono_font, p))
                                 }),
                         )
-                        .when(
-                            pkg.source == PackageSource::Flatpak
-                                && !shell.selected_flatpak_perms.is_empty(),
-                            |el| {
-                                let mut box_el = v_flex().w_full().gap(px(3.0));
-                                for line in shell.selected_flatpak_perms.iter().take(20) {
-                                    box_el = box_el.child(
-                                        div()
-                                            .text_xs()
-                                            .font_family(mono.clone())
-                                            .text_color(p.text_secondary)
-                                            .truncate()
-                                            .child(line.clone()),
-                                    );
-                                }
-                                el.child(
-                                    v_flex()
-                                        .w_full()
-                                        .gap(px(6.0))
-                                        .child(section_heading("Flatpak sandbox permissions", p))
-                                        .child(
-                                            div()
-                                                .p(px(10.0))
-                                                .rounded(px(6.0))
-                                                .bg(p.bg_input)
-                                                .border_1()
-                                                .border_color(p.hairline)
-                                                .child(box_el),
+                        .when(pkg.source == PackageSource::Flatpak, |el| {
+                            let app_id = pkg.name.clone();
+                            let disp_name = pkg.display_name.clone();
+                            let report = shell
+                                .selected_flatpak_report
+                                .as_ref()
+                                .filter(|r| r.app_id == pkg.name);
+
+                            let mut sec = v_flex().w_full().gap(px(14.0));
+                            let header = h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(section_heading("Sandbox permissions", p))
+                                        .when_some(
+                                            report.filter(|r| r.modified_count > 0),
+                                            |r_el, rep| {
+                                                r_el.child(tag(
+                                                    format!("{} modified", rep.modified_count),
+                                                    p.accent_wash,
+                                                    p.accent,
+                                                ))
+                                            },
                                         ),
                                 )
-                            },
-                        )
+                                .when(
+                                    report.is_some_and(|r| r.has_any_user_overrides),
+                                    |r_el| {
+                                        let aid = app_id.clone();
+                                        let dname = disp_name.clone();
+                                        r_el.child(
+                                            veyra_btn_sm(
+                                                "fp-reset-perms",
+                                                "Reset defaults",
+                                                Some(IconName::RotateCw),
+                                                BtnTone::Subtle,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.request_confirm(
+                                                    ConfirmDialog {
+                                                        title: format!(
+                                                            "Reset sandbox permissions for {dname}?"
+                                                        ),
+                                                        message: "Clears all custom per-user Flatpak overrides and restores this app's default permissions.".into(),
+                                                        detail: Some(aid.clone()),
+                                                        confirm_label: "Reset defaults".into(),
+                                                        action: ConfirmAction::ResetFlatpakPermissions {
+                                                            app_id: aid.clone(),
+                                                            display_name: dname.clone(),
+                                                        },
+                                                    },
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    },
+                                );
+
+                            sec = sec.child(header);
+
+                            if let Some(rep) = report {
+                                for group in [
+                                    FlatpakPermGroup::SystemHardware,
+                                    FlatpakPermGroup::Filesystem,
+                                ] {
+                                    let group_items: Vec<_> = rep
+                                        .items
+                                        .iter()
+                                        .filter(|i| i.key.group() == group)
+                                        .collect();
+                                    let count = group_items.len();
+                                    let mut card = v_flex()
+                                        .w_full()
+                                        .rounded(px(8.0))
+                                        .bg(p.bg_secondary)
+                                        .border_1()
+                                        .border_color(p.hairline)
+                                        .overflow_hidden();
+
+                                    for (idx, item) in group_items.into_iter().enumerate() {
+                                        let key = item.key;
+                                        let enabled = item.enabled;
+                                        let aid = app_id.clone();
+                                        card = card.child(
+                                            h_flex()
+                                                .w_full()
+                                                .px(px(12.0))
+                                                .py(px(9.0))
+                                                .when(idx + 1 < count, |r| {
+                                                    r.border_b_1().border_color(p.hairline)
+                                                })
+                                                .hover(|s| s.bg(p.bg_hover))
+                                                .justify_between()
+                                                .items_center()
+                                                .gap(px(12.0))
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(1.5))
+                                                        .child(
+                                                            h_flex()
+                                                                .gap(px(6.0))
+                                                                .items_center()
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(p.text_primary)
+                                                                        .child(key.label()),
+                                                                )
+                                                                .when(item.read_only, |r| {
+                                                                    r.child(tag(
+                                                                        "Read-only",
+                                                                        p.bg_control,
+                                                                        p.text_muted,
+                                                                    ))
+                                                                })
+                                                                .when(item.overridden, |r| {
+                                                                    r.child(tag(
+                                                                        "Modified",
+                                                                        p.accent_wash,
+                                                                        p.accent,
+                                                                    ))
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(p.text_muted)
+                                                                .truncate()
+                                                                .child(key.description()),
+                                                        ),
+                                                )
+                                                .child(
+                                                    veyra_toggle(
+                                                        SharedString::from(format!(
+                                                            "fp-perm-{}-{idx}",
+                                                            group.label()
+                                                        )),
+                                                        enabled,
+                                                        p,
+                                                    )
+                                                    .aria_label(key.label())
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.toggle_flatpak_permission(
+                                                                aid.clone(),
+                                                                key,
+                                                                !enabled,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                ),
+                                        );
+                                    }
+
+                                    sec = sec.child(
+                                        v_flex()
+                                            .w_full()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.text_muted)
+                                                    .child(group.label()),
+                                            )
+                                            .child(card),
+                                    );
+                                }
+
+                                if !rep.custom_paths.is_empty() {
+                                    let mut tags_row =
+                                        h_flex().w_full().gap(px(5.0)).flex_wrap();
+                                    for path in rep.custom_paths.iter().take(12) {
+                                        tags_row = tags_row.child(tag(
+                                            path.clone(),
+                                            p.bg_control,
+                                            p.text_secondary,
+                                        ));
+                                    }
+                                    sec = sec.child(
+                                        v_flex()
+                                            .w_full()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.text_muted)
+                                                    .child("Additional app paths"),
+                                            )
+                                            .child(tags_row),
+                                    );
+                                }
+
+                                sec = sec.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child("Changes are saved per user via flatpak override and take effect the next time this app starts."),
+                                );
+                            } else {
+                                sec = sec.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child("Reading Flatpak sandbox permissions…"),
+                                );
+                            }
+
+                            el.child(sec)
+                        })
                         .into_any_element()
+                } else if shell.packages_loading && shell.packages.packages.is_empty() {
+                    empty_state(
+                        "Loading installed packages…",
+                        "Details and sandbox permissions will appear in a moment.",
+                        p,
+                    )
+                    .into_any_element()
                 } else {
                     empty_state(
                         "No package selected",
@@ -610,6 +820,171 @@ pub fn render_updates(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                             )
                         })),
                 ),
+        )
+        // Optional Veyra self-update highlight banner when a newer GitHub release is available
+        .when_some(shell.veyra_update_installed_tag.clone(), |el, tag_str| {
+            el.child(
+                h_flex()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(p.success_wash)
+                    .border_1()
+                    .border_color(p.success)
+                    .justify_between()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        h_flex()
+                            .gap(px(9.0))
+                            .items_center()
+                            .child(status_dot(p.success))
+                            .child(
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text_primary)
+                                            .child(format!("Veyra {tag_str} installed")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.text_secondary)
+                                            .child("Restart Veyra to switch to the updated version."),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        veyra_btn(
+                            "upd-restart-veyra",
+                            "Restart Veyra",
+                            Some(IconName::RotateCw),
+                            BtnTone::Accent,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.restart_veyra(cx);
+                        })),
+                    ),
+            )
+        })
+        .when_some(
+            shell
+                .veyra_update_status
+                .as_ref()
+                .filter(|_| shell.veyra_update_installed_tag.is_none())
+                .and_then(|st| match st {
+                    VeyraUpdateStatus::UpdateAvailable { release, .. } => Some(release.clone()),
+                    _ => None,
+                }),
+            |el, rel| {
+                let can_self_update = matches!(
+                    shell.veyra_update_target,
+                    SelfUpdateTarget::UserWritable(_)
+                ) && rel.archive_url.is_some();
+                let notes_url = rel.html_url.clone();
+                let rel_install = rel.clone();
+                el.child(
+                    h_flex()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(p.accent_wash)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .justify_between()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            h_flex()
+                                .gap(px(9.0))
+                                .items_center()
+                                .min_w_0()
+                                .child(status_dot(p.accent))
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(7.0))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(p.text_primary)
+                                                        .child(format!("Veyra {} is available", rel.tag)),
+                                                )
+                                                .child(tag("Self-update", p.bg_control, p.accent)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.text_secondary)
+                                                .truncate()
+                                                .child(format!(
+                                                    "Current: v{} → Latest: {} (SHA-256 verified)",
+                                                    env!("CARGO_PKG_VERSION"),
+                                                    rel.tag
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(6.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(
+                                    veyra_btn_sm(
+                                        "upd-veyra-notes",
+                                        "Notes",
+                                        None,
+                                        BtnTone::Subtle,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_external_url(&notes_url, cx);
+                                    })),
+                                )
+                                .when(can_self_update, |r| {
+                                    r.child(
+                                        veyra_btn_sm(
+                                            "upd-veyra-apply",
+                                            if shell.veyra_update_installing {
+                                                "Updating…"
+                                            } else {
+                                                "Update Veyra"
+                                            },
+                                            Some(IconName::ArrowDown),
+                                            BtnTone::Accent,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !this.veyra_update_installing {
+                                                this.request_confirm(
+                                                    ConfirmDialog {
+                                                        title: format!("Update Veyra to {}?", rel_install.tag),
+                                                        message: "Downloads the official GitHub release, verifies its SHA-256 checksum, and atomically replaces your Veyra binary without changing your settings.".into(),
+                                                        detail: rel_install.archive_name.clone(),
+                                                        confirm_label: format!("Update to {}", rel_install.tag),
+                                                        action: ConfirmAction::InstallVeyraUpdate(Box::new(rel_install.clone())),
+                                                    },
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                    )
+                                }),
+                        ),
+                )
+            },
         )
         // Open hairline update rows
         .child(if shell.pending_updates.is_empty() {

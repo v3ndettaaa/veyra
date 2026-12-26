@@ -58,8 +58,8 @@ Managing a modern Linux desktop usually means juggling a dozen disconnected tool
 
 ### Discover App Store &amp; Unified Software Management
 - **Multi-Source App Store (Discover)** — browse and search across **Official distribution repositories** (`pacman`, `apt`, `dnf`, `zypper`), **AUR** (via AUR RPC v5 with non-interactive `paru`/`yay` + Polkit elevation), and **Flathub** (live v2 catalog with cached app icons, Verified publisher badges, categories, and popularity stats).
-- **Clear Source Attribution** — inspect every installed app and package by origin, version, size, install reason (explicit vs dependency), and Flatpak sandbox permissions.
-- **Unified Update Center &amp; Live Logs Drawer** — check pending updates across all active backends in parallel and run upgrades safely via Polkit (`pkexec`) with a scrollable, selectable, copyable, right-clickable live task output drawer.
+- **Clear Source Attribution &amp; Flatpak Sandbox Permissions** — inspect every installed app and package by origin, version, size, and install reason, plus toggle per-user **Flatpak sandbox permissions** directly inside Veyra (Network, Wayland, X11, PipeWire/Audio, GPU, Devices, Bluetooth, Home/Host/Downloads/Documents/Pictures folders, extra paths, and one-click `Reset defaults` via `flatpak override --user`).
+- **Unified Update Center, Built-in Self-Updater &amp; Live Logs Drawer** — check pending updates across all active backends and **Veyra GitHub Releases** in parallel, apply SHA-256 verified atomic in-place self-updates with one-click restart (in **Settings → About** and **Updates**), and run system upgrades safely via Polkit (`pkexec`) with a scrollable, selectable, copyable, right-clickable live task output drawer.
 
 ### First-Class AppImage Hub (with Binary Delta Updates)
 Replace separate AppImage managers completely — compatible out of the box with `~/Applications` (AppManager) and `~/AppImages` (Gear Lever) directories:
@@ -101,7 +101,7 @@ Veyra probes your system capabilities at runtime and automatically enables the m
 | **Debian / Ubuntu** (`apt`, `dpkg`) | Native | Package discovery, listing, source origin, updates &amp; autoremove |
 | **Fedora / RHEL** (`dnf`, `rpm`) | Native | Package discovery, listing, repo origin &amp; updates |
 | **openSUSE** (`zypper`, `rpm`) | Native | Package discovery, listing &amp; updates |
-| **Universal Apps** (`AppImage`, `Flatpak`, `Snap`) | Native | Cross-distro AppImage hub (`zsync` delta), Flathub v2 Store, Flatpak &amp; Snap |
+| **Universal Apps** (`AppImage`, `Flatpak`, `Snap`) | Native | Cross-distro AppImage hub (`zsync` delta &amp; migration), Flathub v2 Store, Flatpak sandbox permissions &amp; Snap |
 | **System &amp; Hardware** (`systemd`, `udisks2`, `Btrfs`, `UFW`/`Firewalld`, `NetworkManager`, `BlueZ`, `PipeWire`) | Native | USB safe eject, Btrfs subvolumes &amp; snapshots, firewall, saved Wi-Fi, NTP/timezone/input |
 | **Display Servers** (`Wayland`, `X11`) | Native | Hardware Vulkan rendering with Hyprland/KDE blur &amp; live keyboard layout switching |
 
@@ -117,7 +117,7 @@ veyra/
 │   ├── veyra-core       # Domain models, TOML config, distro & shell detection, async streaming
 │   ├── veyra-theme      # Obsidian Dark / Paper Light palettes, 8 accents, Fontconfig discovery
 │   ├── veyra-appimage   # Type 1/2 AppImage parser, desktop integration, pure-Rust zsync delta updater
-│   ├── veyra-packages   # Cross-distro PackageProvider & Discover Store (Pacman/AUR, Flathub, APT, DNF, Zypper, Snap)
+│   ├── veyra-packages   # Cross-distro PackageProvider, Discover Store, Flatpak permissions & SHA-256 self-updater
 │   ├── veyra-system     # Telemetry, systemd, NetworkManager, BlueZ, PipeWire, Disks/Btrfs, Firewall, Security, Fonts Hub, Cleaner
 │   ├── veyra-ui         # GPUI views built on gpui-kit (Sidebar, Ctrl+K Palette, Virtualized Lists, Live Logs Drawer)
 │   └── veyra-app        # Binary entry point, HiDPI brand assets, window lifecycle & keyboard bindings
@@ -138,7 +138,7 @@ curl -fsSL https://raw.githubusercontent.com/v3ndettaaa/veyra/main/install.sh | 
 
 The [installer](install.sh) downloads the latest stable release, verifies the archive against the published SHA-256 checksum, and installs `~/.local/bin/veyra`, a desktop launcher, and an icon. It requires Bash, curl, GNU coreutils, sed, tar, and gzip. To run Veyra, use a Wayland or X11 desktop with a Vulkan driver.
 
-Open **Veyra** from your application menu or run `~/.local/bin/veyra`. To update, run the same command again and restart Veyra. Your settings and AppImages stay in place.
+Open **Veyra** from your application menu or run `~/.local/bin/veyra`. To update, either use the built-in **Check for updates → Update now** button in **Settings → About** (or **Updates**), or run the install command again and restart Veyra. Your settings and AppImages stay in place.
 
 ### Uninstall
 
