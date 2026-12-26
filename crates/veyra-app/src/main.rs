@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use tracing_subscriber::EnvFilter;
 use veyra_core::VeyraConfig;
 use veyra_ui::{
-    CloseOverlay, GoAppImages, GoApps, GoConnectivity, GoDevices, GoMonitor, GoOverview,
+    CloseOverlay, GoAppImages, GoApps, GoConnectivity, GoDevices, GoFonts, GoMonitor, GoOverview,
     GoServices, GoSettings, GoStorage, GoUpdates, QuitApp, RefreshActive, ToggleCommandPalette,
     ToggleSidebar, ToggleTheme, VeyraShell,
 };
@@ -71,6 +71,7 @@ fn main() {
                 KeyBinding::new("ctrl-7", GoConnectivity, None),
                 KeyBinding::new("ctrl-8", GoDevices, None),
                 KeyBinding::new("ctrl-9", GoStorage, None),
+                KeyBinding::new("ctrl-0", GoFonts, None),
                 KeyBinding::new("ctrl-,", GoSettings, None),
             ]);
 

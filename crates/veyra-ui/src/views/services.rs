@@ -2,8 +2,11 @@ use crate::shell::VeyraShell;
 use crate::state::{ServiceFilter, ServiceTab};
 use crate::widgets::{
     BtnTone, empty_state, section_heading, segment_item, segmented_track, status_dot, tag,
-    veyra_btn, veyra_icon_btn, veyra_input, veyra_toggle,
+    veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input, veyra_toggle,
 };
+use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -403,15 +406,68 @@ pub fn render_services(
                     let scope = unit.scope;
                     let enabled = unit.is_enabled();
 
+                    let all_logs_text = shell.selected_unit_logs.join("\n");
+                    let all_logs_for_btn = all_logs_text.clone();
+                    let log_count = shell.selected_unit_logs.len();
+                    let entity = cx.entity();
+
                     let mut log_box = v_flex().w_full().gap(px(3.0));
-                    for line in shell.selected_unit_logs.iter().take(32) {
+                    for (idx, line) in shell.selected_unit_logs.iter().enumerate() {
+                        let line_copy = line.clone();
+                        let all_copy = all_logs_text.clone();
+                        let ent_line = entity.clone();
+                        let ent_all = entity.clone();
                         log_box = log_box.child(
                             div()
-                                .text_xs()
-                                .font_family(mono.clone())
-                                .text_color(p.text_secondary)
-                                .truncate()
-                                .child(line.clone()),
+                                .id(SharedString::from(format!("svc-log-line-{idx}")))
+                                .w_full()
+                                .px(px(4.0))
+                                .py(px(1.5))
+                                .rounded(px(4.0))
+                                .hover(|s| s.bg(p.bg_hover))
+                                .child(
+                                    Label::new(line.clone())
+                                        .id(SharedString::from(format!("svc-log-lbl-{idx}")))
+                                        .selectable(true)
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(p.text_secondary),
+                                )
+                                .context_menu(move |menu, _, _| {
+                                    let lc = line_copy.clone();
+                                    let ac = all_copy.clone();
+                                    let el = ent_line.clone();
+                                    let ea = ent_all.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Copy line")
+                                            .icon(IconName::Copy)
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    lc.clone(),
+                                                ));
+                                                el.update(cx, |this, cx| {
+                                                    this.status_message =
+                                                        "Copied log line to clipboard".into();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("Copy all logs")
+                                            .icon(IconName::Copy)
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    ac.clone(),
+                                                ));
+                                                ea.update(cx, |this, cx| {
+                                                    this.status_message = format!(
+                                                        "Copied {log_count} log lines to clipboard"
+                                                    );
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                }),
                         );
                     }
 
@@ -516,15 +572,44 @@ pub fn render_services(
                             v_flex()
                                 .w_full()
                                 .gap(px(8.0))
-                                .child(section_heading("Journal logs", p))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(section_heading("Journal logs", p))
+                                        .when(!all_logs_for_btn.is_empty(), |el| {
+                                            let txt = all_logs_for_btn.clone();
+                                            el.child(
+                                                veyra_btn_sm(
+                                                    "svc-copy-logs",
+                                                    "Copy logs",
+                                                    Some(IconName::Copy),
+                                                    BtnTone::Subtle,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(txt.clone()),
+                                                    );
+                                                    this.status_message = format!(
+                                                        "Copied {log_count} log lines to clipboard"
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        }),
+                                )
                                 .child(
                                     div()
                                         .w_full()
+                                        .max_h(px(360.0))
                                         .p(px(10.0))
                                         .rounded(px(6.0))
                                         .bg(p.bg_input)
                                         .border_1()
                                         .border_color(p.hairline)
+                                        .overflow_y_scrollbar()
                                         .child(log_box),
                                 ),
                         )

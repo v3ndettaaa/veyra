@@ -1,6 +1,7 @@
 pub mod cleaner;
 pub mod connectivity;
 pub mod devices;
+pub mod fonts;
 pub mod monitor;
 pub mod services;
 
@@ -14,6 +15,14 @@ pub use devices::{
     AudioSink, AudioSnapshot, BatterySnapshot, DevicesSnapshot, DisplayOutput, PowerProfile,
     load_devices_snapshot, set_brightness_percent, set_default_audio_sink, set_power_profile,
     set_volume_percent, toggle_mic_mute, toggle_volume_mute,
+};
+pub use fonts::{
+    FontFaceInfo, FontFamilyInfo, FontInventory, FontSource, RemoteFontEntry, RemoteFontProvider,
+    apply_system_gtk_font, disabled_fonts_root, fetch_google_font_preview,
+    fetch_google_fonts_catalog, font_preview_cache_dir, install_google_font,
+    install_local_font_paths, install_nerd_font, load_installed_fonts, nerd_fonts_catalog,
+    pick_local_font_files, read_current_gtk_font, refresh_font_cache, remove_user_font,
+    set_user_font_enabled, user_fonts_root, veyra_fonts_dir,
 };
 pub use monitor::{
     DiskSnapshot, GpuSnapshot, ProcessEntry, SensorReading, SystemSnapshot, SystemTelemetry,

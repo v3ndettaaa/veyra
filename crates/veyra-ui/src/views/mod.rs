@@ -1,6 +1,7 @@
 pub mod appimages;
 pub mod connectivity;
 pub mod devices;
+pub mod fonts;
 pub mod monitor;
 pub mod overview;
 pub mod packages;

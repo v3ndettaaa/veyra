@@ -55,7 +55,10 @@ pub fn render_overview(
                             shell.distro.session.label(),
                             p.bg_selected,
                             p.text_secondary,
-                        )),
+                        ))
+                        .when_some(shell.distro.desktop_shell.clone(), |el, ds| {
+                            el.child(tag(ds, p.bg_selected, p.text_secondary))
+                        }),
                 )
                 .child(
                     div()

@@ -31,6 +31,8 @@ pub struct DistroInfo {
     pub hostname: String,
     pub arch: String,
     pub desktop: String,
+    #[serde(default)]
+    pub desktop_shell: Option<String>,
     pub session: SessionType,
 }
 
@@ -111,6 +113,7 @@ impl DistroInfo {
             hostname,
             arch: std::env::consts::ARCH.to_string(),
             desktop,
+            desktop_shell: detect_desktop_shell(),
             session,
         }
     }
@@ -121,6 +124,96 @@ impl DistroInfo {
             || self.id == "endeavouros"
             || self.id == "manjaro"
             || self.id_like.iter().any(|s| s == "arch")
+    }
+}
+
+/// Detects the active desktop shell / panel layer (e.g. Serpantinum, Noctalia, Waybar, AGS, Quickshell)
+/// using fast, strictly read-only inspection of running `/proc` command lines.
+fn detect_desktop_shell() -> Option<String> {
+    let entries = fs::read_dir("/proc").ok()?;
+    let mut found_serpantinum = false;
+    let mut found_noctalia = false;
+    let mut found_dms = false;
+    let mut found_hyprpanel = false;
+    let mut found_waybar = false;
+    let mut found_ags = false;
+    let mut found_quickshell = false;
+
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(pid_str) = fname.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(raw) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let cmd = String::from_utf8_lossy(&raw).to_lowercase();
+        if cmd.contains("serpantinum") {
+            found_serpantinum = true;
+            break;
+        } else if cmd.contains("noctalia") {
+            found_noctalia = true;
+        } else if cmd.contains("dankmaterialshell") || cmd.contains("/dms") {
+            found_dms = true;
+        } else if cmd.contains("hyprpanel") {
+            found_hyprpanel = true;
+        } else if cmd.contains("waybar") {
+            found_waybar = true;
+        } else if cmd.contains("/ags") || cmd.starts_with("ags\0") {
+            found_ags = true;
+        } else if cmd.contains("quickshell") {
+            found_quickshell = true;
+        }
+    }
+
+    if found_serpantinum {
+        if let Some(ver) = detect_serpantinum_version() {
+            return Some(format!("Serpantinum {ver}"));
+        }
+        return Some("Serpantinum".to_string());
+    }
+    if found_noctalia {
+        return Some("Noctalia".to_string());
+    }
+    if found_dms {
+        return Some("DankMaterialShell".to_string());
+    }
+    if found_hyprpanel {
+        return Some("Hyprpanel".to_string());
+    }
+    if found_waybar {
+        return Some("Waybar".to_string());
+    }
+    if found_ags {
+        return Some("AGS".to_string());
+    }
+    if found_quickshell {
+        return Some("Quickshell".to_string());
+    }
+    None
+}
+
+fn detect_serpantinum_version() -> Option<String> {
+    let link = dirs::data_local_dir()?
+        .join("serpantinum")
+        .join("current");
+    let target = fs::read_link(link).ok()?;
+    parse_serpantinum_version_target(&target.to_string_lossy())
+}
+
+pub fn parse_serpantinum_version_target(target: &str) -> Option<String> {
+    let base = target.rsplit('/').next()?;
+    let ver = base.split('-').next()?.trim();
+    if ver.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        Some(ver.to_string())
+    } else {
+        None
     }
 }
 
@@ -264,5 +357,14 @@ VERSION_ID="24.04"
         assert_eq!(info.id_like, vec!["debian"]);
         assert_eq!(info.version_id.as_deref(), Some("24.04"));
         assert!(!info.is_arch_family());
+    }
+
+    #[test]
+    fn parses_serpantinum_version_from_symlink_target() {
+        assert_eq!(
+            parse_serpantinum_version_target("versions/2.7.4-1ef8f80b86c7").as_deref(),
+            Some("2.7.4")
+        );
+        assert_eq!(parse_serpantinum_version_target("versions/dev"), None);
     }
 }

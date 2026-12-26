@@ -1,5 +1,5 @@
 use crate::shell::VeyraShell;
-use crate::state::SettingsTab;
+use crate::state::{NavSection, SettingsTab};
 use crate::widgets::{
     BtnTone, meta_row, section_heading, segment_item, segmented_track, setting_row, veyra_btn,
     veyra_input, veyra_toggle,
@@ -539,6 +539,21 @@ fn render_typography_tab(
                         p,
                     )),
                     p,
+                ))
+                .child(setting_row(
+                    "Fonts library & downloads",
+                    "Preview weights live, import local archives, or install from Google Fonts and Nerd Fonts.",
+                    veyra_btn(
+                        "typo-open-hub",
+                        "Open Fonts Hub",
+                        Some(IconName::ALargeSmall),
+                        BtnTone::Subtle,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate(NavSection::Fonts, cx);
+                    })),
+                    p,
                 )),
         )
         // Two clean hairline-divided font lists
@@ -806,6 +821,15 @@ fn render_about_tab(shell: &VeyraShell, _cx: &mut Context<VeyraShell>) -> impl I
                     &shell.resolved_mono_font,
                     p,
                 ))
+                .when_some(shell.distro.desktop_shell.clone(), |el, ds| {
+                    el.child(meta_row(
+                        "Desktop shell",
+                        ds,
+                        false,
+                        &shell.resolved_mono_font,
+                        p,
+                    ))
+                })
                 .child(meta_row(
                     "Backends",
                     shell.capabilities.active_package_backends().join(", "),

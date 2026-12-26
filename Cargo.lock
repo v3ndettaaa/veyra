@@ -7411,7 +7411,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "veyra-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "gpui-kit",
  "tracing-subscriber",
@@ -7421,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-appimage"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -7437,7 +7437,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -7447,7 +7447,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-packages"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -7457,20 +7457,22 @@ dependencies = [
 
 [[package]]
 name = "veyra-system"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "serde",
  "serde_json",
  "sysinfo 0.33.1",
+ "tempfile",
+ "ureq",
  "veyra-core",
  "walkdir",
 ]
 
 [[package]]
 name = "veyra-theme"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "gpui-kit",
  "veyra-core",
@@ -7478,7 +7480,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-ui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "gpui-kit",

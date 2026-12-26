@@ -3,7 +3,7 @@ use gpui_kit::component::IconName;
 use std::collections::VecDeque;
 use veyra_appimage::AppImageItem;
 use veyra_packages::{PackageSource, UpgradeAction};
-use veyra_system::{CleanupTarget, ServiceScope};
+use veyra_system::{CleanupTarget, FontFamilyInfo, ServiceScope};
 
 actions!(
     veyra,
@@ -17,6 +17,7 @@ actions!(
         GoOverview,
         GoAppImages,
         GoApps,
+        GoFonts,
         GoUpdates,
         GoMonitor,
         GoServices,
@@ -34,6 +35,7 @@ pub enum NavSection {
     Services,
     AppImages,
     Applications,
+    Fonts,
     Updates,
     Connectivity,
     DevicesPower,
@@ -49,6 +51,7 @@ impl NavSection {
             Self::Services => "Services",
             Self::AppImages => "AppImages",
             Self::Applications => "Applications",
+            Self::Fonts => "Fonts",
             Self::Updates => "Updates",
             Self::Connectivity => "Connectivity",
             Self::DevicesPower => "Devices & Power",
@@ -64,6 +67,7 @@ impl NavSection {
             Self::Services => IconName::SquareTerminal,
             Self::AppImages => IconName::Inbox,
             Self::Applications => IconName::FolderOpen,
+            Self::Fonts => IconName::ALargeSmall,
             Self::Updates => IconName::RotateCw,
             Self::Connectivity => IconName::Network,
             Self::DevicesPower => IconName::BatteryCharging,
@@ -185,10 +189,12 @@ impl TelemetryHistory {
 #[derive(Debug, Clone, Default)]
 pub struct CommandDrawerState {
     pub open: bool,
+    pub expanded: bool,
     pub running: bool,
     pub title: String,
     pub lines: Vec<String>,
     pub exit_code: Option<i32>,
+    pub progress_percent: Option<f32>,
 }
 
 impl CommandDrawerState {
@@ -198,12 +204,16 @@ impl CommandDrawerState {
         self.title = title.into();
         self.lines.clear();
         self.exit_code = None;
+        self.progress_percent = None;
     }
 
     pub fn push_line(&mut self, line: String) {
+        if let Some(pct) = extract_progress_percent(&line) {
+            self.progress_percent = Some(pct);
+        }
         self.lines.push(line);
-        if self.lines.len() > 400 {
-            let drain = self.lines.len() - 400;
+        if self.lines.len() > 1000 {
+            let drain = self.lines.len() - 1000;
             self.lines.drain(0..drain);
         }
     }
@@ -211,7 +221,41 @@ impl CommandDrawerState {
     pub fn finish(&mut self, code: i32) {
         self.running = false;
         self.exit_code = Some(code);
+        if code == 0 {
+            self.progress_percent = Some(100.0);
+        }
     }
+
+    pub fn clear(&mut self) {
+        if !self.running {
+            self.lines.clear();
+            self.exit_code = None;
+            self.progress_percent = None;
+        }
+    }
+
+    pub fn full_text(&self) -> String {
+        self.lines.join("\n")
+    }
+}
+
+fn extract_progress_percent(line: &str) -> Option<f32> {
+    let bytes = line.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'%' && idx > 0 {
+            let mut start = idx;
+            while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
+                start -= 1;
+            }
+            if start < idx
+                && let Ok(val) = line[start..idx].parse::<f32>()
+                && (0.0..=100.0).contains(&val)
+            {
+                return Some(val);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -221,6 +265,7 @@ pub enum CommandAction {
     RefreshAll,
     CheckUpdates,
     RescanAppImages,
+    ImportFonts,
     ToggleWifi,
     ToggleBluetooth,
     ToggleMute,
@@ -244,7 +289,15 @@ pub enum ConfirmAction {
     UninstallPackage(UpgradeAction),
     RunCleanup(CleanupTarget),
     RemoveArchOrphans,
+    RemoveUserFont(Box<FontFamilyInfo>),
+    ApplyGtkFont { family: String, mono: bool },
     KillProcess { pid: u32, name: String },
+}
+
+impl ConfirmAction {
+    pub fn is_destructive(&self) -> bool {
+        !matches!(self, Self::ApplyGtkFont { .. })
+    }
 }
 
 #[derive(Clone)]
@@ -271,6 +324,135 @@ impl PackageFilterMode {
             Self::GuiApps => "GUI Apps",
             Self::ExplicitOnly => "Explicit",
             Self::AllPackages => "All Packages",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontHubTab {
+    Installed,
+    Google,
+    NerdFonts,
+}
+
+impl FontHubTab {
+    pub const ALL: [Self; 3] = [Self::Installed, Self::Google, Self::NerdFonts];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "Installed",
+            Self::Google => "Google",
+            Self::NerdFonts => "Nerd Fonts",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledFontFilter {
+    All,
+    User,
+    Mono,
+    Variable,
+    Disabled,
+}
+
+impl InstalledFontFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::User,
+        Self::Mono,
+        Self::Variable,
+        Self::Disabled,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::User => "User",
+            Self::Mono => "Mono",
+            Self::Variable => "Variable",
+            Self::Disabled => "Disabled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoogleFontCategory {
+    Popular,
+    Sans,
+    Serif,
+    Mono,
+    Display,
+    PersianArabic,
+}
+
+impl GoogleFontCategory {
+    pub const ALL: [Self; 6] = [
+        Self::Popular,
+        Self::Sans,
+        Self::Serif,
+        Self::Mono,
+        Self::Display,
+        Self::PersianArabic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Popular => "Popular",
+            Self::Sans => "Sans",
+            Self::Serif => "Serif",
+            Self::Mono => "Mono",
+            Self::Display => "Display",
+            Self::PersianArabic => "Persian",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NerdFontFilter {
+    All,
+    Installed,
+    Available,
+}
+
+impl NerdFontFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Installed, Self::Available];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Installed => "Installed",
+            Self::Available => "Available",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecimenPreset {
+    Latin,
+    Persian,
+    Code,
+    Glyphs,
+}
+
+impl SpecimenPreset {
+    pub const ALL: [Self; 4] = [Self::Latin, Self::Persian, Self::Code, Self::Glyphs];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Latin => "Latin",
+            Self::Persian => "فارسی",
+            Self::Code => "Code",
+            Self::Glyphs => "Glyphs",
+        }
+    }
+
+    pub fn sample(self) -> &'static str {
+        match self {
+            Self::Latin => "Sphinx of black quartz, judge my vow.",
+            Self::Persian => "تایپوگرافی دقیق، روح طراحی رابط کاربری لینوکس است.",
+            Self::Code => "fn delta(a: usize, b: usize) -> bool { a != b && a >= 0 }",
+            Self::Glyphs => "Aa Bb Cc Dd Ee Ff Gg 0123456789  != === => -> :: /* */",
         }
     }
 }

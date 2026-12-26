@@ -10,5 +10,7 @@ dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
+tempfile.workspace = true
+ureq.workspace = true
 veyra-core.workspace = true
 walkdir.workspace = true

@@ -1,14 +1,21 @@
 use crate::state::*;
 use crate::views;
-use crate::widgets::{BtnTone, keycap, keycap_pair, status_dot, tag, veyra_btn, veyra_icon_btn};
+use crate::widgets::{
+    BtnTone, hairline_bar, keycap, keycap_pair, status_dot, tag, veyra_btn, veyra_btn_sm,
+    veyra_icon_btn,
+};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use smol::Timer;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use veyra_appimage::{
@@ -24,13 +31,17 @@ use veyra_packages::{
     check_all_updates, inspect_flatpak_permissions, list_arch_orphans, load_package_inventory,
 };
 use veyra_system::{
-    AutostartEntry, BluetoothSnapshot, CleanupTarget, DevicesSnapshot, NetworkSnapshot,
-    PowerProfile, ServiceScope, SystemSnapshot, SystemTelemetry, SystemdUnit, bluetooth_connect,
-    bluetooth_disconnect, bluetooth_set_power, control_unit, execute_cleanup, fetch_unit_logs,
-    kill_process, list_autostart, list_systemd_units, load_bluetooth_snapshot,
-    load_devices_snapshot, load_network_snapshot, scan_cleanup_targets, set_brightness_percent,
-    set_default_audio_sink, set_power_profile, set_volume_percent, terminate_process,
-    toggle_autostart, toggle_mic_mute, toggle_volume_mute, wifi_connect, wifi_set_enabled,
+    AutostartEntry, BluetoothSnapshot, CleanupTarget, DevicesSnapshot, FontFamilyInfo,
+    FontInventory, FontSource, NetworkSnapshot, PowerProfile, RemoteFontEntry, RemoteFontProvider,
+    ServiceScope, SystemSnapshot, SystemTelemetry, SystemdUnit, apply_system_gtk_font,
+    bluetooth_connect, bluetooth_disconnect, bluetooth_set_power, control_unit, execute_cleanup,
+    fetch_google_font_preview, fetch_google_fonts_catalog, fetch_unit_logs, install_google_font,
+    install_local_font_paths, install_nerd_font, kill_process, list_autostart, list_systemd_units,
+    load_bluetooth_snapshot, load_devices_snapshot, load_installed_fonts, load_network_snapshot,
+    nerd_fonts_catalog, pick_local_font_files, read_current_gtk_font, refresh_font_cache,
+    remove_user_font, scan_cleanup_targets, set_brightness_percent, set_default_audio_sink, set_power_profile,
+    set_user_font_enabled, set_volume_percent, terminate_process, toggle_autostart,
+    toggle_mic_mute, toggle_volume_mute, wifi_connect, wifi_set_enabled,
 };
 use veyra_theme::{
     DIALOG_OPEN, SystemFonts, VeyraPalette, apply_theme, discover_system_fonts, ease_out,
@@ -88,6 +99,32 @@ pub struct VeyraShell {
     pub bluetooth: BluetoothSnapshot,
     pub devices: DevicesSnapshot,
     pub cleanup_targets: Vec<CleanupTarget>,
+
+    // Fonts Hub (Installed, Google Fonts, Nerd Fonts, Live Specimens)
+    pub font_inventory: FontInventory,
+    pub fonts_loading: bool,
+    pub google_fonts: Vec<RemoteFontEntry>,
+    pub google_fonts_loading: bool,
+    pub google_fonts_error: Option<String>,
+    pub nerd_fonts: Vec<RemoteFontEntry>,
+    pub font_hub_tab: FontHubTab,
+    pub installed_font_filter: InstalledFontFilter,
+    pub google_font_category: GoogleFontCategory,
+    pub nerd_font_filter: NerdFontFilter,
+    pub selected_installed_font: Option<String>,
+    pub selected_remote_font: Option<String>,
+    pub font_preview_preset: SpecimenPreset,
+    pub font_preview_size: f32,
+    pub font_preview_slider: Entity<SliderState>,
+    pub font_hub_search: Entity<InputState>,
+    pub font_preview_input: Entity<InputState>,
+    pub loaded_preview_families: HashSet<String>,
+    pub loading_preview_family: Option<String>,
+    pub installing_font_id: Option<String>,
+    pub installed_fonts_scroll: UniformListScrollHandle,
+    pub google_fonts_scroll: UniformListScrollHandle,
+    pub nerd_fonts_scroll: UniformListScrollHandle,
+    pub drawer_scroll: ScrollHandle,
 
     // Command Palette (Ctrl+K), Confirmation Modal & Live Streaming Drawer
     pub command_palette_open: bool,
@@ -176,6 +213,12 @@ impl VeyraShell {
         let proc_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter processes…"));
         let service_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter units…"));
         let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter system fonts…"));
+        let font_hub_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search fonts…")
+        });
+        let font_preview_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Type custom text to preview live…")
+        });
 
         let volume_slider = cx.new(|_| {
             SliderState::new()
@@ -191,12 +234,36 @@ impl VeyraShell {
                 .step(1.0)
                 .default_value(100.0)
         });
+        let font_preview_slider = cx.new(|_| {
+            SliderState::new()
+                .min(14.0)
+                .max(56.0)
+                .step(1.0)
+                .default_value(28.0)
+        });
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&palette_input, window, |this, _, ev: &InputEvent, _, cx| {
             match ev {
                 InputEvent::Change => {
                     this.palette_selected_idx = 0;
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
+                _ => {}
+            }
+        }));
+        subs.push(cx.subscribe_in(&font_hub_search, window, |this, _, ev: &InputEvent, _, cx| {
+            match ev {
+                InputEvent::Change => {
+                    this.installed_fonts_scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    this.google_fonts_scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    this.nerd_fonts_scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 }
                 InputEvent::Focus | InputEvent::Blur => {
@@ -214,6 +281,7 @@ impl VeyraShell {
             &proc_search,
             &service_search,
             &font_search,
+            &font_preview_input,
         ] {
             subs.push(cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change | InputEvent::Focus | InputEvent::Blur) {
@@ -271,6 +339,14 @@ impl VeyraShell {
             }
         }));
 
+        subs.push(cx.subscribe(&font_preview_slider, |this, _, ev: &SliderEvent, cx| {
+            let val = match ev {
+                SliderEvent::Change(v) | SliderEvent::Release(v) => v.end(),
+            };
+            this.font_preview_size = val.round().clamp(14.0, 56.0);
+            cx.notify();
+        }));
+
         let focus_handle = cx.focus_handle();
 
         // Allow optional initial section via VEYRA_INITIAL_VIEW env var (useful for QA screenshots!)
@@ -281,6 +357,7 @@ impl VeyraShell {
         {
             "appimages" => NavSection::AppImages,
             "applications" | "apps" => NavSection::Applications,
+            "fonts" => NavSection::Fonts,
             "updates" => NavSection::Updates,
             "monitor" => NavSection::Monitor,
             "services" => NavSection::Services,
@@ -301,6 +378,39 @@ impl VeyraShell {
             "appimages" => SettingsTab::AppImages,
             "about" => SettingsTab::About,
             _ => SettingsTab::Appearance,
+        };
+
+        let initial_font_tab = match std::env::var("VEYRA_FONT_TAB")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
+            "google" => FontHubTab::Google,
+            "nerd" | "nerdfonts" => FontHubTab::NerdFonts,
+            _ => FontHubTab::Installed,
+        };
+
+        let initial_google_cat = match std::env::var("VEYRA_FONT_CAT")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
+            "sans" => GoogleFontCategory::Sans,
+            "serif" => GoogleFontCategory::Serif,
+            "mono" => GoogleFontCategory::Mono,
+            "display" => GoogleFontCategory::Display,
+            "persian" | "arabic" => GoogleFontCategory::PersianArabic,
+            _ => GoogleFontCategory::Popular,
+        };
+
+        let initial_specimen_preset = if initial_google_cat == GoogleFontCategory::PersianArabic {
+            SpecimenPreset::Persian
+        } else if initial_font_tab == FontHubTab::NerdFonts
+            || initial_google_cat == GoogleFontCategory::Mono
+        {
+            SpecimenPreset::Code
+        } else {
+            SpecimenPreset::Latin
         };
 
         let mut shell = Self {
@@ -344,6 +454,30 @@ impl VeyraShell {
             bluetooth: BluetoothSnapshot::default(),
             devices: DevicesSnapshot::default(),
             cleanup_targets: Vec::new(),
+            font_inventory: FontInventory::default(),
+            fonts_loading: true,
+            google_fonts: Vec::new(),
+            google_fonts_loading: false,
+            google_fonts_error: None,
+            nerd_fonts: nerd_fonts_catalog(),
+            font_hub_tab: initial_font_tab,
+            installed_font_filter: InstalledFontFilter::All,
+            google_font_category: initial_google_cat,
+            nerd_font_filter: NerdFontFilter::All,
+            selected_installed_font: None,
+            selected_remote_font: None,
+            font_preview_preset: initial_specimen_preset,
+            font_preview_size: 28.0,
+            font_preview_slider,
+            font_hub_search,
+            font_preview_input,
+            loaded_preview_families: HashSet::new(),
+            loading_preview_family: None,
+            installing_font_id: None,
+            installed_fonts_scroll: UniformListScrollHandle::new(),
+            google_fonts_scroll: UniformListScrollHandle::new(),
+            nerd_fonts_scroll: UniformListScrollHandle::new(),
+            drawer_scroll: ScrollHandle::new(),
             command_palette_open: std::env::var("VEYRA_OPEN_PALETTE").is_ok(),
             palette_anim_epoch: 0,
             palette_selected_idx: 0,
@@ -355,7 +489,20 @@ impl VeyraShell {
                 action: ConfirmAction::CleanDuplicateAppImages,
             }),
             confirm_anim_epoch: 0,
-            command_drawer: CommandDrawerState::default(),
+            command_drawer: if std::env::var("VEYRA_OPEN_DRAWER").is_ok() {
+                let mut dr = CommandDrawerState::default();
+                dr.start("Install font · JetBrainsMono Nerd Font");
+                for i in 1..=22 {
+                    dr.push_line(format!(
+                        "[{:3}%] Downloading JetBrainsMono.tar.xz · step {i}/22 · verified block checksum",
+                        (i * 100) / 22
+                    ));
+                }
+                dr.finish(0);
+                dr
+            } else {
+                CommandDrawerState::default()
+            },
             volume_slider,
             brightness_slider,
             last_applied_volume: 50,
@@ -381,6 +528,10 @@ impl VeyraShell {
         shell.reload_devices(cx);
         shell.reload_services(cx);
         shell.reload_cleaner(cx);
+        shell.reload_fonts(cx);
+        if shell.font_hub_tab == FontHubTab::Google {
+            shell.load_google_catalog(false, cx);
+        }
         if shell.config.general.auto_check_updates {
             shell.trigger_check_updates(cx);
         }
@@ -424,6 +575,14 @@ impl VeyraShell {
     pub fn navigate(&mut self, section: NavSection, cx: &mut Context<Self>) {
         self.active_section = section;
         self.command_palette_open = false;
+        if section == NavSection::Fonts {
+            if self.font_inventory.families.is_empty() {
+                self.reload_fonts(cx);
+            }
+            if self.font_hub_tab == FontHubTab::Google && self.google_fonts.is_empty() {
+                self.load_google_catalog(false, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -469,6 +628,10 @@ impl VeyraShell {
             ConfirmAction::UninstallPackage(act) => self.run_upgrade_action(act, cx),
             ConfirmAction::RunCleanup(target) => self.run_cleanup(target, cx),
             ConfirmAction::RemoveArchOrphans => self.remove_arch_orphans(cx),
+            ConfirmAction::RemoveUserFont(fam) => self.remove_installed_user_font(*fam, cx),
+            ConfirmAction::ApplyGtkFont { family, mono } => {
+                self.apply_font_to_system_gtk(family, mono, cx);
+            }
             ConfirmAction::KillProcess { pid, name } => {
                 self.signal_process(pid, &name, true, cx);
             }
@@ -496,6 +659,7 @@ impl VeyraShell {
             }
             NavSection::AppImages => self.rescan_appimages(cx),
             NavSection::Applications => self.reload_packages(cx),
+            NavSection::Fonts => self.refresh_fonts_tab(cx),
             NavSection::Updates => self.trigger_check_updates(cx),
             NavSection::Services => self.reload_services(cx),
             NavSection::Connectivity => self.reload_connectivity(cx),
@@ -834,6 +998,7 @@ impl VeyraShell {
                 while let Ok(line) = rx.try_recv() {
                     let _ = this.update(cx, |shell, cx| {
                         shell.command_drawer.push_line(line);
+                        shell.drawer_scroll.scroll_to_bottom();
                         cx.notify();
                     });
                 }
@@ -857,6 +1022,7 @@ impl VeyraShell {
                             format_bytes(saved)
                         ));
                         shell.command_drawer.finish(0);
+                        shell.drawer_scroll.scroll_to_bottom();
 
                         let mut mgr = AppImageManager::new(cfg);
                         let mut ov = mgr.store.get(&item.id);
@@ -1082,6 +1248,7 @@ impl VeyraShell {
                 while let Ok(line) = rx.try_recv() {
                     let _ = this.update(cx, |shell, cx| {
                         shell.command_drawer.push_line(line);
+                        shell.drawer_scroll.scroll_to_bottom();
                         cx.notify();
                     });
                 }
@@ -1463,6 +1630,479 @@ impl VeyraShell {
         cx.notify();
     }
 
+    pub fn open_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        match spawn_detached("xdg-open", &[url.to_string()], &[]) {
+            Ok(()) => self.status_message = format!("Opened {url}"),
+            Err(e) => self.status_message = format!("Could not open link: {e}"),
+        }
+        cx.notify();
+    }
+
+    // ---------- Fonts Hub Actions ----------
+
+    pub fn reload_fonts(&mut self, cx: &mut Context<Self>) {
+        if self.font_inventory.families.is_empty() {
+            self.fonts_loading = true;
+        }
+        cx.spawn(async move |this, cx| {
+            let (inv, sys_fonts) = cx
+                .background_executor()
+                .spawn(async move { (load_installed_fonts(), discover_system_fonts()) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.font_inventory = inv;
+                shell.fonts_loading = false;
+                shell.system_fonts = sys_fonts;
+
+                let sel_still_exists = shell
+                    .selected_installed_font
+                    .as_ref()
+                    .is_some_and(|id| shell.font_inventory.families.iter().any(|f| &f.id == id));
+                if !sel_still_exists {
+                    let preferred = shell
+                        .font_inventory
+                        .families
+                        .iter()
+                        .find(|f| {
+                            f.source != FontSource::Disabled
+                                && f.family.eq_ignore_ascii_case(&shell.resolved_ui_font)
+                        })
+                        .or_else(|| {
+                            shell
+                                .font_inventory
+                                .families
+                                .iter()
+                                .find(|f| f.source != FontSource::Disabled)
+                        });
+                    shell.selected_installed_font = preferred.map(|f| f.id.clone());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_fonts_tab(&mut self, cx: &mut Context<Self>) {
+        match self.font_hub_tab {
+            FontHubTab::Installed => {
+                self.status_message = "Rebuilding Fontconfig cache…".into();
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .spawn(async move { refresh_font_cache() })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.status_message = "Font cache refreshed".into();
+                        shell.reload_fonts(cx);
+                    });
+                })
+                .detach();
+            }
+            FontHubTab::Google => self.load_google_catalog(true, cx),
+            FontHubTab::NerdFonts => self.reload_fonts(cx),
+        }
+    }
+
+    pub fn set_font_hub_tab(&mut self, tab: FontHubTab, cx: &mut Context<Self>) {
+        self.font_hub_tab = tab;
+        match tab {
+            FontHubTab::Installed => {
+                if self.font_inventory.families.is_empty() {
+                    self.reload_fonts(cx);
+                }
+            }
+            FontHubTab::Google => {
+                if self.google_fonts.is_empty() && !self.google_fonts_loading {
+                    self.load_google_catalog(false, cx);
+                } else if let Some(first_id) = self.first_matching_google_id() {
+                    let cur_is_google = self
+                        .selected_remote_font
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("google:"));
+                    if !cur_is_google {
+                        self.select_remote_font(first_id, cx);
+                    }
+                }
+            }
+            FontHubTab::NerdFonts => {
+                let cur_is_nerd = self
+                    .selected_remote_font
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("nerd:"));
+                if !cur_is_nerd
+                    && let Some(first) = self.nerd_fonts.first()
+                {
+                    self.selected_remote_font = Some(first.id.clone());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn first_matching_google_id(&self) -> Option<String> {
+        self.google_fonts
+            .iter()
+            .find(|entry| match self.google_font_category {
+                GoogleFontCategory::Popular => true,
+                GoogleFontCategory::Sans => entry.category.eq_ignore_ascii_case("Sans Serif"),
+                GoogleFontCategory::Serif => entry.category.eq_ignore_ascii_case("Serif"),
+                GoogleFontCategory::Mono => entry.category.eq_ignore_ascii_case("Monospace"),
+                GoogleFontCategory::Display => {
+                    entry.category.eq_ignore_ascii_case("Display")
+                        || entry.category.eq_ignore_ascii_case("Handwriting")
+                }
+                GoogleFontCategory::PersianArabic => entry.supports_persian_arabic(),
+            })
+            .map(|e| e.id.clone())
+    }
+
+    pub fn load_google_catalog(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        if self.google_fonts_loading {
+            return;
+        }
+        self.google_fonts_loading = true;
+        self.google_fonts_error = None;
+        self.status_message = "Loading Google Fonts catalog…".into();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_google_fonts_catalog(force_refresh) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.google_fonts_loading = false;
+                match res {
+                    Ok(entries) => {
+                        let count = entries.len();
+                        shell.google_fonts = entries;
+                        shell.google_fonts_error = None;
+                        shell.status_message = format!("Loaded {count} Google Fonts");
+                        if shell.font_hub_tab == FontHubTab::Google {
+                            let env_target = std::env::var("VEYRA_FONT_SELECT")
+                                .ok()
+                                .and_then(|wanted| {
+                                    shell
+                                        .google_fonts
+                                        .iter()
+                                        .find(|e| e.family.eq_ignore_ascii_case(&wanted))
+                                        .map(|e| e.id.clone())
+                                });
+                            if let Some(target_id) =
+                                env_target.or_else(|| shell.first_matching_google_id())
+                            {
+                                let valid = shell.selected_remote_font.as_ref().is_some_and(|id| {
+                                    shell.google_fonts.iter().any(|e| &e.id == id)
+                                });
+                                if !valid {
+                                    shell.select_remote_font(target_id, cx);
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        shell.google_fonts_error = Some(err.to_string());
+                        shell.status_message = format!("Google Fonts sync failed: {err}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_google_font_category(
+        &mut self,
+        cat: GoogleFontCategory,
+        cx: &mut Context<Self>,
+    ) {
+        self.google_font_category = cat;
+        self.google_fonts_scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
+        if cat == GoogleFontCategory::PersianArabic {
+            self.font_preview_preset = SpecimenPreset::Persian;
+        } else if cat == GoogleFontCategory::Mono {
+            self.font_preview_preset = SpecimenPreset::Code;
+        } else if self.font_preview_preset == SpecimenPreset::Persian {
+            self.font_preview_preset = SpecimenPreset::Latin;
+        }
+        if let Some(first_id) = self.first_matching_google_id() {
+            self.select_remote_font(first_id, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn select_remote_font(&mut self, id: String, cx: &mut Context<Self>) {
+        self.selected_remote_font = Some(id.clone());
+        if let Some(entry) = self.google_fonts.iter().find(|e| e.id == id).cloned()
+            && !entry.is_installed_in(&self.font_inventory)
+            && !self.loaded_preview_families.contains(&entry.family)
+        {
+            self.load_google_preview_for(entry, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn load_google_preview_for(&mut self, entry: RemoteFontEntry, cx: &mut Context<Self>) {
+        if entry.provider != RemoteFontProvider::GoogleFonts {
+            return;
+        }
+        if self.loaded_preview_families.contains(&entry.family) {
+            return;
+        }
+        let family = entry.family.clone();
+        self.loading_preview_family = Some(family.clone());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = fetch_google_font_preview(&entry).map_err(|e| e.to_string())?;
+                    std::fs::read(&path).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.loading_preview_family.as_deref() == Some(family.as_str()) {
+                    shell.loading_preview_family = None;
+                }
+                if let Ok(bytes) = res
+                    && cx.text_system().add_fonts(vec![Cow::Owned(bytes)]).is_ok()
+                {
+                    shell.loaded_preview_families.insert(family);
+                    cx.refresh_windows();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_remote_font(&mut self, entry: RemoteFontEntry, cx: &mut Context<Self>) {
+        if self.installing_font_id.is_some() {
+            return;
+        }
+        let entry_id = entry.id.clone();
+        let family = entry.family.clone();
+        self.installing_font_id = Some(entry_id);
+        self.command_drawer.start(format!("Install font · {family}"));
+        self.status_message = format!("Downloading {family}…");
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+
+        cx.spawn(async move |this, cx| {
+            let handle = cx.background_executor().spawn(async move {
+                let paths = match entry.provider {
+                    RemoteFontProvider::GoogleFonts => install_google_font(&entry, |line| {
+                        let _ = tx.send(line);
+                    }),
+                    RemoteFontProvider::NerdFonts => install_nerd_font(&entry, |line| {
+                        let _ = tx.send(line);
+                    }),
+                }
+                .map_err(|e| e.to_string())?;
+                let font_blobs = read_font_bytes_for_live_registration(&paths);
+                Ok::<_, String>((paths.len(), font_blobs))
+            });
+
+            loop {
+                while let Ok(line) = rx.try_recv() {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.command_drawer.push_line(line);
+                        shell.drawer_scroll.scroll_to_bottom();
+                        cx.notify();
+                    });
+                }
+                if handle.is_ready() {
+                    break;
+                }
+                Timer::after(Duration::from_millis(80)).await;
+            }
+
+            let res = handle.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.installing_font_id = None;
+                match res {
+                    Ok((count, blobs)) => {
+                        if !blobs.is_empty() {
+                            let _ = cx.text_system().add_fonts(blobs);
+                        }
+                        shell.loaded_preview_families.insert(family.clone());
+                        shell.command_drawer.finish(0);
+                        shell.status_message = format!("Installed {family} ({count} files)");
+                        shell.reload_fonts(cx);
+                        cx.refresh_windows();
+                    }
+                    Err(e) => {
+                        shell.command_drawer.push_line(format!("Error: {e}"));
+                        shell.command_drawer.finish(1);
+                        shell.status_message = format!("Font install failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_local_fonts(&mut self, cx: &mut Context<Self>) {
+        self.status_message = "Select font files or archives to import…".into();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let picked = pick_local_font_files();
+                    if picked.is_empty() {
+                        return Ok::<_, String>(None);
+                    }
+                    let installed =
+                        install_local_font_paths(&picked).map_err(|e| e.to_string())?;
+                    let blobs = read_font_bytes_for_live_registration(&installed);
+                    Ok(Some((installed.len(), blobs)))
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(Some((count, blobs))) => {
+                        if !blobs.is_empty() {
+                            let _ = cx.text_system().add_fonts(blobs);
+                        }
+                        shell.status_message =
+                            format!("Imported {count} font file(s) into user library");
+                        shell.font_hub_tab = FontHubTab::Installed;
+                        shell.installed_font_filter = InstalledFontFilter::User;
+                        shell.reload_fonts(cx);
+                        cx.refresh_windows();
+                    }
+                    Ok(None) => {
+                        shell.status_message = "Ready".into();
+                    }
+                    Err(e) => {
+                        shell.status_message = format!("Font import failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_user_font_enabled(
+        &mut self,
+        family: FontFamilyInfo,
+        enable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let name = family.family.clone();
+        self.status_message = format!("{} {name}…", if enable { "Enabling" } else { "Disabling" });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_user_font_enabled(&family, enable) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(()) => {
+                        shell.status_message = format!(
+                            "{} {name}",
+                            if enable { "Enabled" } else { "Disabled" }
+                        );
+                        shell.reload_fonts(cx);
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_installed_user_font(&mut self, family: FontFamilyInfo, cx: &mut Context<Self>) {
+        let name = family.family.clone();
+        self.status_message = format!("Removing {name}…");
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { remove_user_font(&family) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(()) => {
+                        shell.selected_installed_font = None;
+                        shell.status_message = format!("Removed font {name}");
+                        shell.reload_fonts(cx);
+                    }
+                    Err(e) => shell.status_message = format!("Remove failed: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_apply_gtk_font(
+        &mut self,
+        family: String,
+        mono: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let current = read_current_gtk_font(mono).unwrap_or_else(|| "System default".to_string());
+        let kind = if mono { "GTK monospace" } else { "GTK apps" };
+        self.request_confirm(
+            ConfirmDialog {
+                title: format!("Set {kind} font to {family}?"),
+                message: "This updates the default font for GTK desktop apps via gsettings. It does not change your Fontconfig rules or your desktop shell's own theme.".into(),
+                detail: Some(format!("Current setting: {current}")),
+                confirm_label: format!("Apply to {kind}"),
+                action: ConfirmAction::ApplyGtkFont { family, mono },
+            },
+            cx,
+        );
+    }
+
+    pub fn apply_font_to_system_gtk(
+        &mut self,
+        family: String,
+        mono: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let size = if mono { 10 } else { 11 };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { apply_system_gtk_font(&family, mono, size) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.status_message = match res {
+                    Ok(msg) => msg,
+                    Err(e) => format!("{e}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_font_preview_preset(
+        &mut self,
+        preset: SpecimenPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_preview_preset = preset;
+        self.font_preview_input
+            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        cx.notify();
+    }
+
     // ---------- Command Palette (Ctrl+K) ----------
 
     fn build_palette_commands(&self) -> Vec<PaletteCommand> {
@@ -1490,6 +2130,14 @@ impl VeyraShell {
                 shortcut: Some(("Ctrl", "3")),
                 icon: IconName::FolderOpen,
                 action: CommandAction::Navigate(NavSection::Applications),
+            },
+            PaletteCommand {
+                id: "nav-fonts".into(),
+                title: "Go to Fonts".into(),
+                subtitle: "Preview, import & download Google Fonts and Nerd Fonts".into(),
+                shortcut: Some(("Ctrl", "0")),
+                icon: IconName::ALargeSmall,
+                action: CommandAction::Navigate(NavSection::Fonts),
             },
             PaletteCommand {
                 id: "nav-updates".into(),
@@ -1572,6 +2220,14 @@ impl VeyraShell {
                 action: CommandAction::RescanAppImages,
             },
             PaletteCommand {
+                id: "act-import-fonts".into(),
+                title: "Import local font files…".into(),
+                subtitle: "Install .ttf, .otf, .zip or .tar.xz fonts into ~/.local/share/fonts".into(),
+                shortcut: None,
+                icon: IconName::Plus,
+                action: CommandAction::ImportFonts,
+            },
+            PaletteCommand {
                 id: "act-wifi".into(),
                 title: "Toggle Wi-Fi".into(),
                 subtitle: "Enable or disable wireless radio".into(),
@@ -1629,6 +2285,10 @@ impl VeyraShell {
             CommandAction::RescanAppImages => {
                 self.navigate(NavSection::AppImages, cx);
                 self.rescan_appimages(cx);
+            }
+            CommandAction::ImportFonts => {
+                self.navigate(NavSection::Fonts, cx);
+                self.import_local_fonts(cx);
             }
             CommandAction::ToggleWifi => self.toggle_wifi(cx),
             CommandAction::ToggleBluetooth => self.toggle_bluetooth(cx),
@@ -1926,6 +2586,16 @@ impl VeyraShell {
         } else {
             None
         };
+        let active_font_count = self
+            .font_inventory
+            .families
+            .len()
+            .saturating_sub(self.font_inventory.disabled_count);
+        let font_count = if active_font_count > 0 {
+            Some(active_font_count)
+        } else {
+            None
+        };
         let upd_count = Some(self.pending_updates.len());
 
         v_flex()
@@ -1952,6 +2622,7 @@ impl VeyraShell {
                     .when(!collapsed, |el| el.child(group_label("Software")))
                     .child(nav_row(NavSection::AppImages, ai_count, cx))
                     .child(nav_row(NavSection::Applications, app_count, cx))
+                    .child(nav_row(NavSection::Fonts, font_count, cx))
                     // System group
                     .when(!collapsed, |el| el.child(group_label("System")))
                     .child(nav_row(NavSection::Monitor, None, cx))
@@ -2002,6 +2673,14 @@ impl VeyraShell {
         let p = &self.palette;
         let mono = SharedString::from(self.resolved_mono_font.clone());
         let dr = &self.command_drawer;
+        let line_count = dr.lines.len();
+        let all_text = dr.full_text();
+        let all_text_btn = all_text.clone();
+        let all_text_ctx = all_text.clone();
+        let drawer_h = if dr.expanded { 360.0 } else { 224.0 };
+        let is_running = dr.running;
+        let is_expanded = dr.expanded;
+        let entity = cx.entity();
 
         let badge = if dr.running {
             tag("Running", p.accent_wash, p.accent)
@@ -2014,20 +2693,117 @@ impl VeyraShell {
         };
 
         let mut log_col = v_flex().w_full().gap(px(2.0));
-        for line in dr.lines.iter().rev().take(12).rev() {
+        if dr.lines.is_empty() {
             log_col = log_col.child(
                 div()
+                    .py(px(18.0))
                     .text_xs()
-                    .font_family(mono.clone())
-                    .text_color(p.text_secondary)
-                    .truncate()
-                    .child(line.clone()),
+                    .text_color(p.text_muted)
+                    .child("No output yet. Task progress and command logs appear here and can be scrolled, selected, or right-clicked to copy."),
             );
+        } else {
+            for (idx, line) in dr.lines.iter().enumerate() {
+                let line_copy = line.clone();
+                let all_copy = all_text.clone();
+                let ent_row = entity.clone();
+                log_col = log_col.child(
+                    div()
+                        .id(SharedString::from(format!("drawer-line-{idx}")))
+                        .w_full()
+                        .px(px(4.0))
+                        .py(px(1.5))
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(p.bg_hover))
+                        .child(
+                            Label::new(line.clone())
+                                .id(SharedString::from(format!("drawer-lbl-{idx}")))
+                                .selectable(true)
+                                .text_xs()
+                                .font_family(mono.clone())
+                                .text_color(p.text_secondary),
+                        )
+                        .context_menu(move |menu, _, _| {
+                            let lc = line_copy.clone();
+                            let ac = all_copy.clone();
+                            let e1 = ent_row.clone();
+                            let e2 = ent_row.clone();
+                            let e3 = ent_row.clone();
+                            let e4 = ent_row.clone();
+                            let e5 = ent_row.clone();
+                            menu.item(
+                                PopupMenuItem::new("Copy line")
+                                    .icon(IconName::Copy)
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(lc.clone()));
+                                        e1.update(cx, |this, cx| {
+                                            this.status_message = "Copied line to clipboard".into();
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Copy all output")
+                                    .icon(IconName::Copy)
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(ac.clone()));
+                                        e2.update(cx, |this, cx| {
+                                            this.status_message = format!(
+                                                "Copied {line_count} log lines to clipboard"
+                                            );
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .separator()
+                            .item(
+                                PopupMenuItem::new("Scroll to bottom")
+                                    .icon(IconName::ArrowDown)
+                                    .on_click(move |_, _, cx| {
+                                        e3.update(cx, |this, cx| {
+                                            this.drawer_scroll.scroll_to_bottom();
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(if is_expanded {
+                                    "Compact panel"
+                                } else {
+                                    "Expand panel"
+                                })
+                                .icon(if is_expanded {
+                                    IconName::Minimize
+                                } else {
+                                    IconName::Maximize
+                                })
+                                .on_click(move |_, _, cx| {
+                                    e4.update(cx, |this, cx| {
+                                        this.command_drawer.expanded = !this.command_drawer.expanded;
+                                        cx.notify();
+                                    });
+                                }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Clear output")
+                                    .icon(IconName::Delete)
+                                    .disabled(is_running)
+                                    .on_click(move |_, _, cx| {
+                                        e5.update(cx, |this, cx| {
+                                            this.command_drawer.clear();
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
+                );
+            }
         }
+
+        let ent_bg = entity.clone();
 
         v_flex()
             .w_full()
-            .h(px(184.0))
+            .h(px(drawer_h))
             .flex_shrink_0()
             .bg(p.bg_secondary)
             .border_t_1()
@@ -2040,44 +2816,206 @@ impl VeyraShell {
                     .w_full()
                     .justify_between()
                     .items_center()
+                    .gap(px(10.0))
                     .child(
                         h_flex()
                             .gap(px(8.0))
                             .items_center()
+                            .min_w_0()
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text_primary)
+                                    .truncate()
                                     .child(if dr.title.is_empty() {
                                         "Task output".to_string()
                                     } else {
                                         dr.title.clone()
                                     }),
                             )
-                            .child(badge),
+                            .child(badge)
+                            .when_some(dr.progress_percent, |el, pct| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(p.accent)
+                                        .child(format!("{pct:.0}%")),
+                                )
+                            })
+                            .when(line_count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child(format!(
+                                            "{line_count} {}",
+                                            if line_count == 1 { "line" } else { "lines" }
+                                        )),
+                                )
+                            }),
                     )
                     .child(
-                        veyra_icon_btn("drawer-close", IconName::Close, "Close task output", false, p).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.command_drawer.open = false;
-                                cx.notify();
-                            }),
-                        ),
+                        h_flex()
+                            .gap(px(4.0))
+                            .items_center()
+                            .flex_shrink_0()
+                            .when(!all_text_btn.is_empty(), |el| {
+                                el.child(
+                                    veyra_btn_sm(
+                                        "drawer-copy-all",
+                                        "Copy all",
+                                        Some(IconName::Copy),
+                                        BtnTone::Subtle,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                all_text_btn.clone(),
+                                            ));
+                                            this.status_message = format!(
+                                                "Copied {line_count} log lines to clipboard"
+                                            );
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                veyra_icon_btn(
+                                    "drawer-bottom",
+                                    IconName::ArrowDown,
+                                    "Scroll to latest output",
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.drawer_scroll.scroll_to_bottom();
+                                    cx.notify();
+                                })),
+                            )
+                            .when(!dr.running && line_count > 0, |el| {
+                                el.child(
+                                    veyra_icon_btn(
+                                        "drawer-clear",
+                                        IconName::Delete,
+                                        "Clear log output",
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.command_drawer.clear();
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .child(
+                                veyra_icon_btn(
+                                    "drawer-expand",
+                                    if dr.expanded {
+                                        IconName::Minimize
+                                    } else {
+                                        IconName::Maximize
+                                    },
+                                    if dr.expanded {
+                                        "Compact output panel"
+                                    } else {
+                                        "Expand output panel"
+                                    },
+                                    dr.expanded,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.command_drawer.expanded = !this.command_drawer.expanded;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                veyra_icon_btn(
+                                    "drawer-close",
+                                    IconName::Close,
+                                    "Close task output",
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.command_drawer.open = false;
+                                    cx.notify();
+                                })),
+                            ),
                     ),
             )
+            .when_some(dr.progress_percent.filter(|_| dr.running), |el, pct| {
+                el.child(hairline_bar(pct, p.accent, p, 3.0))
+            })
             .child(
                 div()
+                    .relative()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
                     .rounded(px(6.0))
                     .bg(p.bg_input)
                     .border_1()
                     .border_color(p.hairline)
                     .overflow_hidden()
-                    .child(log_col),
+                    .child(
+                        div()
+                            .id("drawer-log-scroll")
+                            .size_full()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .track_scroll(&self.drawer_scroll)
+                            .overflow_y_scroll()
+                            .context_menu(move |menu, _, _| {
+                                let ac = all_text_ctx.clone();
+                                let e1 = ent_bg.clone();
+                                let e2 = ent_bg.clone();
+                                let e3 = ent_bg.clone();
+                                menu.item(
+                                    PopupMenuItem::new("Copy all output")
+                                        .icon(IconName::Copy)
+                                        .disabled(ac.is_empty())
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                ac.clone(),
+                                            ));
+                                            e1.update(cx, |this, cx| {
+                                                this.status_message = format!(
+                                                    "Copied {line_count} log lines to clipboard"
+                                                );
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Scroll to bottom")
+                                        .icon(IconName::ArrowDown)
+                                        .on_click(move |_, _, cx| {
+                                            e2.update(cx, |this, cx| {
+                                                this.drawer_scroll.scroll_to_bottom();
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                                .separator()
+                                .item(
+                                    PopupMenuItem::new("Clear output")
+                                        .icon(IconName::Delete)
+                                        .disabled(is_running || line_count == 0)
+                                        .on_click(move |_, _, cx| {
+                                            e3.update(cx, |this, cx| {
+                                                this.command_drawer.clear();
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                            })
+                            .child(log_col),
+                    )
+                    .child(Scrollbar::vertical(&self.drawer_scroll)),
             )
     }
 
@@ -2491,12 +3429,42 @@ impl VeyraShell {
     ) -> impl IntoElement {
         let p = &self.palette;
         let mono = SharedString::from(self.resolved_mono_font.clone());
-        let danger_btn_bg: Hsla = if p.is_dark {
-            rgba(0xDC2626D8).into()
+        let destructive = dialog.action.is_destructive();
+        let confirm_bg: Hsla = if destructive {
+            if p.is_dark {
+                rgba(0xDC2626D8).into()
+            } else {
+                rgb(0xDC2626).into()
+            }
         } else {
-            rgb(0xDC2626).into()
+            p.accent
         };
-        let danger_btn_hover: Hsla = rgb(0xEF4444).into();
+        let confirm_hover: Hsla = if destructive {
+            rgb(0xEF4444).into()
+        } else {
+            p.accent_hover
+        };
+        let confirm_fg: Hsla = if destructive {
+            rgb(0xFFFFFF).into()
+        } else {
+            p.accent_fg
+        };
+        let icon_wash = if destructive {
+            p.danger_wash
+        } else {
+            p.accent_wash
+        };
+        let icon_border = if destructive {
+            p.danger
+        } else {
+            p.accent_border
+        };
+        let icon_fg = if destructive { p.danger } else { p.accent };
+        let icon_name = if destructive {
+            IconName::TriangleAlert
+        } else {
+            IconName::Info
+        };
 
         let card = div()
             .id("confirm-card")
@@ -2524,17 +3492,17 @@ impl VeyraShell {
                                         div()
                                             .size(px(30.0))
                                             .rounded(px(8.0))
-                                            .bg(p.danger_wash)
+                                            .bg(icon_wash)
                                             .border_1()
-                                            .border_color(p.danger)
+                                            .border_color(icon_border)
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .flex_shrink_0()
                                             .child(
-                                                Icon::new(IconName::TriangleAlert)
+                                                Icon::new(icon_name)
                                                     .size(px(15.0))
-                                                    .text_color(p.danger),
+                                                    .text_color(icon_fg),
                                             ),
                                     )
                                     .child(
@@ -2608,11 +3576,11 @@ impl VeyraShell {
                                             .h(px(28.0))
                                             .px(px(13.0))
                                             .rounded(px(6.0))
-                                            .bg(danger_btn_bg)
-                                            .hover(move |s| s.bg(danger_btn_hover))
+                                            .bg(confirm_bg)
+                                            .hover(move |s| s.bg(confirm_hover))
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(0xFFFFFF))
+                                            .text_color(confirm_fg)
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -2667,6 +3635,7 @@ impl Render for VeyraShell {
             self.active_section,
             NavSection::AppImages
                 | NavSection::Applications
+                | NavSection::Fonts
                 | NavSection::Services
                 | NavSection::Settings
         );
@@ -2679,6 +3648,7 @@ impl Render for VeyraShell {
             NavSection::Applications => {
                 views::packages::render_applications(self, window, cx).into_any_element()
             }
+            NavSection::Fonts => views::fonts::render_fonts(self, window, cx).into_any_element(),
             NavSection::Updates => views::packages::render_updates(self, cx).into_any_element(),
             NavSection::Monitor => {
                 views::monitor::render_monitor(self, window, cx).into_any_element()
@@ -2729,6 +3699,9 @@ impl Render for VeyraShell {
             }))
             .on_action(cx.listener(|this, _: &GoApps, _, cx| {
                 this.navigate(NavSection::Applications, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoFonts, _, cx| {
+                this.navigate(NavSection::Fonts, cx);
             }))
             .on_action(cx.listener(|this, _: &GoUpdates, _, cx| {
                 this.navigate(NavSection::Updates, cx);
@@ -2817,4 +3790,23 @@ impl Render for VeyraShell {
                 el.child(self.render_confirm_dialog(dialog, cx))
             })
     }
+}
+
+fn read_font_bytes_for_live_registration(paths: &[std::path::PathBuf]) -> Vec<Cow<'static, [u8]>> {
+    paths
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf"))
+        })
+        .take(24)
+        .filter_map(|p| {
+            let meta = std::fs::metadata(p).ok()?;
+            if meta.len() > 12 * 1024 * 1024 {
+                return None;
+            }
+            std::fs::read(p).ok().map(Cow::Owned)
+        })
+        .collect()
 }
