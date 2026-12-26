@@ -274,6 +274,7 @@ pub enum CommandAction {
     RefreshAll,
     CheckUpdates,
     RescanAppImages,
+    OpenOrganizeAppImages,
     ImportFonts,
     OpenSystemSettings,
     SwitchKeyboardLayout,
@@ -297,6 +298,7 @@ pub struct PaletteCommand {
 pub enum ConfirmAction {
     UninstallAppImage(Box<AppImageItem>),
     CleanDuplicateAppImages,
+    RestoreMigrationBackup,
     InstallPackage(UpgradeAction),
     UninstallPackage(UpgradeAction),
     RunCleanup(CleanupTarget),
@@ -318,6 +320,7 @@ impl ConfirmAction {
         match self {
             Self::ApplyGtkFont { .. }
             | Self::InstallPackage(_)
+            | Self::RestoreMigrationBackup
             | Self::EjectDisk(_)
             | Self::CreateSnapshot { .. }
             | Self::SetNtp(_)

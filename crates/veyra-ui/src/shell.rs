@@ -19,8 +19,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use veyra_appimage::{
-    AppImageItem, AppImageManager, SandboxMode, ScanReport, UpdateAvailability, apply_update,
-    check_for_update, extract_cached_preview_icon,
+    AppImageItem, AppImageManager, MigrationBackupSummary, OrganizePlan, OrganizeSelection,
+    SandboxMode, ScanReport, UpdateAvailability, apply_update, build_organize_plan,
+    check_for_update, execute_organize_plan, extract_cached_preview_icon, latest_migration_backup,
+    restore_latest_migration_backup,
 };
 use veyra_core::{
     AccentPreset, DistroInfo, SystemCapabilities, ThemePreference, UiDensity, VeyraConfig,
@@ -80,6 +82,14 @@ pub struct VeyraShell {
     pub appimage_filter: AppImageFilter,
     pub selected_appimage_id: Option<String>,
     pub appimage_updates: HashMap<String, UpdateAvailability>,
+    pub organize_plan: OrganizePlan,
+    pub organize_selection: OrganizeSelection,
+    pub organize_modal_open: bool,
+    pub organize_anim_epoch: usize,
+    pub organize_running: bool,
+    pub organize_scroll: ScrollHandle,
+    pub latest_migration_backup: Option<MigrationBackupSummary>,
+    auto_open_organize_once: bool,
 
     // Packages, Discover App Store & Updates
     pub packages: PackageInventory,
@@ -513,6 +523,14 @@ impl VeyraShell {
             appimage_filter: AppImageFilter::All,
             selected_appimage_id: None,
             appimage_updates: HashMap::new(),
+            organize_plan: OrganizePlan::default(),
+            organize_selection: OrganizeSelection::default(),
+            organize_modal_open: false,
+            organize_anim_epoch: 0,
+            organize_running: false,
+            organize_scroll: ScrollHandle::new(),
+            latest_migration_backup: None,
+            auto_open_organize_once: std::env::var("VEYRA_OPEN_ORGANIZE").is_ok(),
             packages: PackageInventory::default(),
             packages_loading: true,
             pkg_filter_mode: PackageFilterMode::GuiApps,
@@ -727,6 +745,7 @@ impl VeyraShell {
         match dialog.action {
             ConfirmAction::UninstallAppImage(item) => self.uninstall_appimage(*item, cx),
             ConfirmAction::CleanDuplicateAppImages => self.clean_duplicate_appimages(cx),
+            ConfirmAction::RestoreMigrationBackup => self.restore_migration_backup(cx),
             ConfirmAction::InstallPackage(act) => self.run_upgrade_action(act, cx),
             ConfirmAction::UninstallPackage(act) => self.run_upgrade_action(act, cx),
             ConfirmAction::RunCleanup(target) => self.run_cleanup(target, cx),
@@ -754,6 +773,9 @@ impl VeyraShell {
 
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) {
         if self.confirm_dialog.take().is_some() {
+            cx.notify();
+        } else if self.organize_modal_open && !self.organize_running {
+            self.organize_modal_open = false;
             cx.notify();
         } else if self.command_palette_open {
             self.command_palette_open = false;
@@ -875,9 +897,14 @@ impl VeyraShell {
     pub fn rescan_appimages(&mut self, cx: &mut Context<Self>) {
         let cfg = self.config.appimages.clone();
         cx.spawn(async move |this, cx| {
-            let report = cx
+            let (report, plan, latest_bak) = cx
                 .background_executor()
-                .spawn(async move { AppImageManager::new(cfg).scan() })
+                .spawn(async move {
+                    let report = AppImageManager::new(cfg).scan();
+                    let plan = build_organize_plan(&report);
+                    let latest_bak = latest_migration_backup();
+                    (report, plan, latest_bak)
+                })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 let total = report.items.len();
@@ -890,6 +917,12 @@ impl VeyraShell {
                     .collect();
 
                 shell.appimage_report = report;
+                shell.organize_plan = plan;
+                shell.latest_migration_backup = latest_bak;
+                if shell.auto_open_organize_once {
+                    shell.auto_open_organize_once = false;
+                    shell.open_organize_modal(cx);
+                }
                 if shell.selected_appimage_id.is_none()
                     && let Some(first) = shell.appimage_report.items.first()
                 {
@@ -898,6 +931,161 @@ impl VeyraShell {
                 shell.status_message = format!("{total} AppImages indexed ({inbox} in inbox)");
                 if !missing_icons.is_empty() {
                     shell.extract_missing_appimage_icons(missing_icons, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_organize_modal(&mut self, cx: &mut Context<Self>) {
+        self.command_palette_open = false;
+        self.organize_plan = build_organize_plan(&self.appimage_report);
+        self.organize_selection = OrganizeSelection::default_for(&self.organize_plan);
+        self.organize_anim_epoch = self.organize_anim_epoch.wrapping_add(1);
+        self.organize_modal_open = true;
+        cx.notify();
+    }
+
+    pub fn close_organize_modal(&mut self, cx: &mut Context<Self>) {
+        if self.organize_modal_open && !self.organize_running {
+            self.organize_modal_open = false;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_organize_migrate_all(&mut self, cx: &mut Context<Self>) {
+        let all_on = !self.organize_plan.migrate_items.is_empty()
+            && self.organize_selection.migrate_ids.len() == self.organize_plan.migrate_items.len();
+        if all_on {
+            self.organize_selection.migrate_ids.clear();
+        } else {
+            self.organize_selection.migrate_ids = self
+                .organize_plan
+                .migrate_items
+                .iter()
+                .map(|m| m.item.id.clone())
+                .collect();
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_organize_migrate_item(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.organize_selection.migrate_ids.remove(&id) {
+            self.organize_selection.migrate_ids.insert(id);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_organize_inbox_all(&mut self, cx: &mut Context<Self>) {
+        let all_on = !self.organize_plan.inbox_items.is_empty()
+            && self.organize_selection.inbox_ids.len() == self.organize_plan.inbox_items.len();
+        if all_on {
+            self.organize_selection.inbox_ids.clear();
+        } else {
+            self.organize_selection.inbox_ids = self
+                .organize_plan
+                .inbox_items
+                .iter()
+                .map(|i| i.item.id.clone())
+                .collect();
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_organize_inbox_item(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.organize_selection.inbox_ids.remove(&id) {
+            self.organize_selection.inbox_ids.insert(id);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_organize_clean_dups(&mut self, cx: &mut Context<Self>) {
+        self.organize_selection.clean_duplicates = !self.organize_selection.clean_duplicates;
+        cx.notify();
+    }
+
+    pub fn execute_organize(&mut self, cx: &mut Context<Self>) {
+        if self.organize_running {
+            return;
+        }
+        let cfg = self.config.appimages.clone();
+        let plan = self.organize_plan.clone();
+        let selection = self.organize_selection.clone();
+        self.organize_running = true;
+        self.organize_modal_open = false;
+        self.command_drawer.start("Organize & Migrate AppImages");
+        self.status_message = "Organizing AppImage library…".into();
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+
+        cx.spawn(async move |this, cx| {
+            let handle = cx.background_executor().spawn(async move {
+                execute_organize_plan(&cfg, &plan, &selection, |line| {
+                    let _ = tx.send(line);
+                })
+                .map_err(|e| e.to_string())
+            });
+
+            loop {
+                while let Ok(line) = rx.try_recv() {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.command_drawer.push_line(line);
+                        shell.drawer_scroll.scroll_to_bottom();
+                        cx.notify();
+                    });
+                }
+                if handle.is_ready() {
+                    break;
+                }
+                Timer::after(Duration::from_millis(60)).await;
+            }
+
+            let res = handle.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.organize_running = false;
+                match res {
+                    Ok(summary) => {
+                        shell.command_drawer.finish(0);
+                        shell.drawer_scroll.scroll_to_bottom();
+                        shell.status_message = format!(
+                            "Organized: {} migrated, {} moved, {} duplicate(s) cleaned",
+                            summary.migrated_count,
+                            summary.moved_count,
+                            summary.cleaned_duplicates
+                        );
+                        shell.rescan_appimages(cx);
+                    }
+                    Err(e) => {
+                        shell.command_drawer.push_line(format!("Error: {e}"));
+                        shell.command_drawer.finish(1);
+                        shell.status_message = format!("Organize failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn restore_migration_backup(&mut self, cx: &mut Context<Self>) {
+        self.organize_modal_open = false;
+        self.status_message = "Restoring previous shortcuts…".into();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { restore_latest_migration_backup().map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.rescan_appimages(cx);
+                    }
+                    Err(e) => shell.status_message = format!("Restore failed: {e}"),
                 }
                 cx.notify();
             });
@@ -934,7 +1122,23 @@ impl VeyraShell {
                         .iter_mut()
                         .find(|i| i.id == id)
                     {
-                        item.resolved_icon = Some(icon);
+                        item.resolved_icon = Some(icon.clone());
+                    }
+                    if let Some(m) = shell
+                        .organize_plan
+                        .migrate_items
+                        .iter_mut()
+                        .find(|m| m.item.id == id)
+                    {
+                        m.item.resolved_icon = Some(icon.clone());
+                    }
+                    if let Some(inb) = shell
+                        .organize_plan
+                        .inbox_items
+                        .iter_mut()
+                        .find(|i| i.item.id == id)
+                    {
+                        inb.item.resolved_icon = Some(icon);
                     }
                 }
                 cx.notify();
@@ -2859,6 +3063,15 @@ impl VeyraShell {
                 action: CommandAction::RescanAppImages,
             },
             PaletteCommand {
+                id: "act-organize-ai".into(),
+                title: "Organize & migrate AppImages".into(),
+                subtitle: "Hand over AppManager shortcuts, move Inbox apps, or clean duplicates"
+                    .into(),
+                shortcut: None,
+                icon: IconName::Inbox,
+                action: CommandAction::OpenOrganizeAppImages,
+            },
+            PaletteCommand {
                 id: "act-import-fonts".into(),
                 title: "Import local font files…".into(),
                 subtitle: "Install .ttf, .otf, .zip or .tar.xz fonts into ~/.local/share/fonts".into(),
@@ -2938,6 +3151,10 @@ impl VeyraShell {
             CommandAction::RescanAppImages => {
                 self.navigate(NavSection::AppImages, cx);
                 self.rescan_appimages(cx);
+            }
+            CommandAction::OpenOrganizeAppImages => {
+                self.navigate(NavSection::AppImages, cx);
+                self.open_organize_modal(cx);
             }
             CommandAction::ImportFonts => {
                 self.navigate(NavSection::Fonts, cx);
@@ -3819,6 +4036,15 @@ impl VeyraShell {
             return;
         }
 
+        // 1b. Organize AppImages modal
+        if self.organize_modal_open {
+            if key == "escape" && !self.organize_running {
+                self.close_organize_modal(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
         // 2. Command Palette keyboard navigation (runs in capture phase before Input swallows arrows/Enter)
         if self.command_palette_open {
             let matches = self.filtered_palette_commands(cx);
@@ -4451,6 +4677,10 @@ impl Render for VeyraShell {
             // Floating animated Command Palette
             .when(self.command_palette_open, |el| {
                 el.child(self.render_command_palette(cx))
+            })
+            // Floating Organize & Migrate AppImages modal
+            .when(self.organize_modal_open, |el| {
+                el.child(views::appimages::render_organize_modal(self, cx))
             })
             // Floating Confirmation Modal for destructive actions
             .when_some(self.confirm_dialog.as_ref(), |el, dialog| {

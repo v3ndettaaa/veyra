@@ -17,12 +17,85 @@ pub struct DesktopEntry {
     pub categories: Vec<String>,
     pub mime_types: Vec<String>,
     pub startup_wm_class: Option<String>,
+    pub startup_notify: bool,
     pub version: Option<String>,
     pub homepage: Option<String>,
     pub update_url: Option<String>,
     pub arch: Option<String>,
+    pub managed_by: Option<String>,
     pub no_display: bool,
     pub terminal: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedExecOverrides {
+    pub env_vars: Vec<(String, String)>,
+    pub sandbox: SandboxMode,
+    pub extract_and_run: bool,
+    pub extra_args: Vec<String>,
+}
+
+/// Parses custom environment variables, sandbox wrappers, `--appimage-extract-and-run`,
+/// and extra CLI flags from an existing `.desktop` `Exec=` line (ignoring `%U`/`%F` codes).
+pub fn parse_exec_launch_overrides(exec_line: &str) -> ParsedExecOverrides {
+    let mut out = ParsedExecOverrides::default();
+    let mut rest = exec_line.trim();
+    if rest.is_empty() {
+        return out;
+    }
+
+    if let Some(after_env) = rest.strip_prefix("env ") {
+        rest = after_env.trim_start();
+        while let Some((token, tail)) = split_shell_token(rest) {
+            if let Some((k, v)) = token.split_once('=')
+                && !k.is_empty()
+                && !k.starts_with('/')
+                && !k.starts_with('-')
+            {
+                out.env_vars.push((k.to_string(), v.to_string()));
+                rest = tail.trim_start();
+            } else {
+                break;
+            }
+        }
+    }
+
+    if let Some(after) = rest.strip_prefix("firejail ") {
+        out.sandbox = SandboxMode::Firejail;
+        rest = after.trim_start();
+    } else if let Some(after) = rest.strip_prefix("bwrap ") {
+        out.sandbox = SandboxMode::Bubblewrap;
+        rest = after.trim_start();
+        // Skip bwrap wrapper flags until we hit the executable path
+        while let Some((tok, tail)) = split_shell_token(rest) {
+            if tok.starts_with('/') && !matches!(tok.as_str(), "/" | "/dev" | "/proc" | "/tmp") {
+                break;
+            }
+            rest = tail.trim_start();
+        }
+    }
+
+    // Consume executable path token
+    let Some((_, mut args_tail)) = split_shell_token(rest) else {
+        return out;
+    };
+
+    while let Some((tok, tail)) = split_shell_token(args_tail) {
+        args_tail = tail;
+        if tok == "--appimage-extract-and-run" {
+            out.extract_and_run = true;
+            continue;
+        }
+        // Skip standard Desktop Entry Exec field codes (%U, %u, %F, %f, %i, %c, %k)
+        if tok.len() == 2 && tok.starts_with('%') {
+            continue;
+        }
+        if !tok.is_empty() {
+            out.extra_args.push(tok);
+        }
+    }
+
+    out
 }
 
 impl DesktopEntry {
@@ -149,6 +222,9 @@ pub fn parse_desktop_str(content: &str) -> DesktopEntry {
         categories: split_semi("Categories"),
         mime_types: split_semi("MimeType"),
         startup_wm_class: kv.get("StartupWMClass").cloned().filter(|s| !s.is_empty()),
+        startup_notify: kv
+            .get("StartupNotify")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         version: kv
             .get("X-AppImage-Version")
             .or_else(|| kv.get("Version"))
@@ -160,6 +236,7 @@ pub fn parse_desktop_str(content: &str) -> DesktopEntry {
             .cloned()
             .filter(|s| !s.is_empty()),
         arch: kv.get("X-AppImage-Arch").cloned().filter(|s| !s.is_empty()),
+        managed_by: kv.get("X-Managed-By").cloned().filter(|s| !s.is_empty()),
         no_display: kv
             .get("NoDisplay")
             .is_some_and(|v| v.eq_ignore_ascii_case("true")),
@@ -202,12 +279,22 @@ pub fn generate_desktop_file(
     if ov.extract_and_run {
         exec_parts.push("--appimage-extract-and-run".to_string());
     }
+    let mut has_field_code = false;
     for arg in &ov.extra_args {
         if !arg.trim().is_empty() {
+            if arg.contains("%u")
+                || arg.contains("%U")
+                || arg.contains("%f")
+                || arg.contains("%F")
+            {
+                has_field_code = true;
+            }
             exec_parts.push(arg.clone());
         }
     }
-    exec_parts.push("%U".to_string());
+    if !has_field_code {
+        exec_parts.push("%U".to_string());
+    }
 
     let mut out = String::new();
     out.push_str("[Desktop Entry]\n");
@@ -225,6 +312,9 @@ pub fn generate_desktop_file(
     }
     if let Some(wm) = extracted.and_then(|e| e.startup_wm_class.as_deref()) {
         out.push_str(&format!("StartupWMClass={wm}\n"));
+    }
+    if extracted.is_some_and(|e| e.startup_notify) {
+        out.push_str("StartupNotify=true\n");
     }
     let cats = extracted
         .map(|e| e.categories.as_slice())
@@ -246,6 +336,9 @@ pub fn generate_desktop_file(
     ));
     if let Some(ver) = version {
         out.push_str(&format!("X-AppImage-Version={ver}\n"));
+    }
+    if let Some(hp) = extracted.and_then(|e| e.homepage.as_deref()) {
+        out.push_str(&format!("X-AppImage-Homepage={hp}\n"));
     }
     if let Some(url) = update_url {
         out.push_str(&format!("X-AppImage-UpdateURL={url}\n"));

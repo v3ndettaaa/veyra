@@ -1,14 +1,17 @@
 use crate::shell::VeyraShell;
 use crate::state::{AppImageFilter, ConfirmAction, ConfirmDialog};
 use crate::widgets::{
-    BtnTone, app_icon_view, empty_state, meta_row, section_heading, segment_item, segmented_track,
-    status_dot, tag, veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input, veyra_toggle,
+    BtnTone, app_icon_view, empty_state, keycap, meta_row, section_heading, segment_item,
+    segmented_track, status_dot, tag, veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input,
+    veyra_toggle,
 };
-use gpui_kit::component::{IconName, h_flex, v_flex};
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use veyra_appimage::{AppImageStatus, SandboxMode, UpdateMethod};
 use veyra_core::format_bytes;
+use veyra_theme::{DIALOG_OPEN, VeyraPalette, ease_out};
 
 pub fn render_appimages(
     shell: &VeyraShell,
@@ -66,6 +69,9 @@ pub fn render_appimages(
         .iter()
         .map(|g| g.reclaimable_bytes)
         .sum();
+    let migrate_count = shell.organize_plan.migrate_items.len();
+    let show_banner = migrate_count > 0
+        || (dup_count > 0 && shell.appimage_filter != AppImageFilter::Managed);
 
     let (list_width, inset) = crate::widgets::split_widths(window);
     h_flex()
@@ -107,6 +113,18 @@ pub fn render_appimages(
                                     )),
                                 )
                                 .child(
+                                    veyra_btn_sm(
+                                        "ai-organize-btn",
+                                        "Organize",
+                                        None,
+                                        BtnTone::Subtle,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_organize_modal(cx);
+                                    })),
+                                )
+                                .child(
                                     veyra_icon_btn("ai-rescan", IconName::RefreshCw, "Rescan AppImages", false, p)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.rescan_appimages(cx);
@@ -136,15 +154,32 @@ pub fn render_appimages(
                             })),
                         ),
                 )
-                // Quiet inline duplicate notice bar
-                .when(dup_count > 0 && shell.appimage_filter != AppImageFilter::Managed, |el| {
+                // Unified calm inline banner for AppManager migration and/or duplicate cleanup
+                .when(show_banner, |el| {
+                    let banner_bg = if migrate_count > 0 {
+                        p.accent_wash
+                    } else {
+                        p.warning_wash
+                    };
+                    let dot_col = if migrate_count > 0 {
+                        p.accent
+                    } else {
+                        p.warning
+                    };
+                    let summary_text = if migrate_count > 0 && dup_count > 0 {
+                        format!("{migrate_count} from AppManager · {dup_count} duplicates")
+                    } else if migrate_count > 0 {
+                        format!("{migrate_count} apps ready to migrate")
+                    } else {
+                        format!("{dup_count} duplicates · {}", format_bytes(dup_reclaim))
+                    };
                     el.child(
                         h_flex()
                             .w_full()
                             .px(px(12.0))
                             .py(px(8.0))
                             .gap(px(8.0))
-                            .bg(p.warning_wash)
+                            .bg(banner_bg)
                             .border_b_1()
                             .border_color(p.hairline)
                             .justify_between()
@@ -156,19 +191,28 @@ pub fn render_appimages(
                                     .min_w_0()
                                     .gap(px(7.0))
                                     .items_center()
-                                    .child(status_dot(p.warning))
+                                    .child(status_dot(dot_col))
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(p.text_primary)
                                             .truncate()
-                                            .child(format!(
-                                                "{dup_count} duplicates · {}",
-                                                format_bytes(dup_reclaim)
-                                            )),
+                                            .child(summary_text),
                                     ),
                             )
-                            .child(
+                            .child(if migrate_count > 0 {
+                                veyra_btn_sm(
+                                    "ai-banner-organize",
+                                    "Review",
+                                    None,
+                                    BtnTone::Subtle,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_organize_modal(cx);
+                                }))
+                                .into_any_element()
+                            } else {
                                 veyra_btn_sm(
                                     "ai-clean-dups",
                                     "Clean old",
@@ -192,8 +236,9 @@ pub fn render_appimages(
                                         },
                                         cx,
                                     );
-                                })),
-                            ),
+                                }))
+                                .into_any_element()
+                            }),
                     )
                 })
                 // Scrollable hairline AppImage rows
@@ -811,4 +856,667 @@ pub fn render_appimages(
                 }),
                 ),
         )
+}
+
+fn org_checkbox(checked: bool, p: &VeyraPalette) -> Div {
+    div()
+        .size(px(16.0))
+        .rounded(px(4.0))
+        .bg(if checked { p.accent } else { p.bg_input })
+        .border_1()
+        .border_color(if checked {
+            p.accent
+        } else {
+            p.border_control_hover
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .when(checked, |el| {
+            el.child(Icon::new(IconName::Check).size(px(11.0)).text_color(p.accent_fg))
+        })
+}
+
+pub fn render_organize_modal(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
+    let p = &shell.palette;
+    let mono = SharedString::from(shell.resolved_mono_font.clone());
+    let plan = &shell.organize_plan;
+    let sel = &shell.organize_selection;
+
+    let mig_total = plan.migrate_items.len();
+    let mig_selected = sel.migrate_ids.len();
+    let all_mig_on = mig_total > 0 && mig_selected == mig_total;
+
+    let inbox_total = plan.inbox_items.len();
+    let inbox_selected = sel.inbox_ids.len();
+    let all_inbox_on = inbox_total > 0 && inbox_selected == inbox_total;
+
+    let dup_count = plan.duplicate_files.len();
+    let dup_bytes = plan.duplicate_reclaimable_bytes;
+    let total_actions = sel.action_count(plan);
+    let running = shell.organize_running;
+
+    let mut summary_parts = Vec::new();
+    if mig_selected > 0 {
+        summary_parts.push(format!("{mig_selected} to migrate"));
+    }
+    if inbox_selected > 0 {
+        summary_parts.push(format!("{inbox_selected} to move"));
+    }
+    if sel.clean_duplicates && dup_count > 0 {
+        summary_parts.push(format!(
+            "{dup_count} old copies ({})",
+            format_bytes(dup_bytes)
+        ));
+    }
+    let footer_summary = if summary_parts.is_empty() {
+        "Select at least one action above".to_string()
+    } else {
+        summary_parts.join(" · ")
+    };
+
+    let mut body = v_flex().w_full().gap(px(20.0));
+
+    // Bucket 1: Migrate external AppManager / Gear Lever launchers (reversible backup!)
+    if mig_total > 0 {
+        let mut mig_list = v_flex()
+            .w_full()
+            .rounded(px(8.0))
+            .bg(p.bg_secondary)
+            .border_1()
+            .border_color(p.hairline)
+            .overflow_hidden();
+
+        for (idx, cand) in plan.migrate_items.iter().enumerate() {
+            let id = cand.item.id.clone();
+            let checked = sel.migrate_ids.contains(&id);
+            let badges = cand.summary_badges();
+            mig_list = mig_list.child(
+                h_flex()
+                    .id(SharedString::from(format!("org-mig-{idx}")))
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(6.5))
+                    .when(idx + 1 < mig_total, |r| {
+                        r.border_b_1().border_color(p.hairline)
+                    })
+                    .hover(|s| s.bg(p.bg_hover))
+                    .cursor_pointer()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(10.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_organize_migrate_item(id.clone(), cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(10.0))
+                            .items_center()
+                            .child(org_checkbox(checked, p))
+                            .child(app_icon_view(
+                                cand.item.resolved_icon.as_deref(),
+                                &cand.item.display_name,
+                                22.0,
+                                p,
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_primary)
+                                    .truncate()
+                                    .child(cand.item.display_name.clone()),
+                            )
+                            .when_some(cand.item.version.clone(), |r, v| {
+                                r.child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(p.text_muted)
+                                        .child(format!("v{v}")),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(5.0))
+                            .items_center()
+                            .flex_shrink_0()
+                            .children(badges.into_iter().take(2).map(|b| {
+                                tag(b, p.accent_wash, p.accent)
+                            }))
+                            .child(tag(
+                                cand.source_manager.clone(),
+                                p.bg_control,
+                                p.text_muted,
+                            )),
+                    ),
+            );
+        }
+
+        body = body.child(
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            h_flex()
+                                .gap(px(7.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_primary)
+                                        .child("Migrate installed launchers"),
+                                )
+                                .child(tag(
+                                    format!("{mig_selected}/{mig_total}"),
+                                    p.accent_wash,
+                                    p.accent,
+                                ))
+                                .child(tag("Auto backup", p.success_wash, p.success)),
+                        )
+                        .child(
+                            veyra_toggle("org-mig-all", all_mig_on, p)
+                                .aria_label("Toggle all AppManager migrations")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_organize_migrate_all(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child("Hands over shortcuts, launch flags, and update URLs to Veyra in place. App files and personal data stay untouched."),
+                )
+                .child(mig_list),
+        );
+    }
+
+    // Bucket 2: Selectable genuinely new Inbox AppImages to move & integrate into ~/Applications
+    if inbox_total > 0 {
+        let mut inbox_list = v_flex()
+            .w_full()
+            .rounded(px(8.0))
+            .bg(p.bg_secondary)
+            .border_1()
+            .border_color(p.hairline)
+            .overflow_hidden();
+
+        for (idx, cand) in plan.inbox_items.iter().enumerate() {
+            let id = cand.item.id.clone();
+            let checked = sel.inbox_ids.contains(&id);
+            inbox_list = inbox_list.child(
+                h_flex()
+                    .id(SharedString::from(format!("org-inb-{idx}")))
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .when(idx + 1 < inbox_total, |r| {
+                        r.border_b_1().border_color(p.hairline)
+                    })
+                    .hover(|s| s.bg(p.bg_hover))
+                    .cursor_pointer()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(10.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_organize_inbox_item(id.clone(), cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(10.0))
+                            .items_center()
+                            .child(org_checkbox(checked, p))
+                            .child(app_icon_view(
+                                cand.item.resolved_icon.as_deref(),
+                                &cand.item.display_name,
+                                22.0,
+                                p,
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text_primary)
+                                            .truncate()
+                                            .child(cand.item.display_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(mono.clone())
+                                            .text_color(p.text_muted)
+                                            .truncate()
+                                            .child(format!(
+                                                "{} · {}",
+                                                cand.source_dir_label,
+                                                format_bytes(cand.item.size_bytes)
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(tag("Move & integrate", p.bg_control, p.text_muted)),
+            );
+        }
+
+        body = body.child(
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            h_flex()
+                                .gap(px(7.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_primary)
+                                        .child(format!(
+                                            "Move new apps to {}",
+                                            shell.config.appimages.managed_dir
+                                        )),
+                                )
+                                .child(tag(
+                                    format!("{inbox_selected}/{inbox_total}"),
+                                    p.bg_control,
+                                    p.text_secondary,
+                                )),
+                        )
+                        .child(
+                            veyra_btn_sm(
+                                "org-inb-all",
+                                if all_inbox_on { "Clear all" } else { "Select all" },
+                                None,
+                                BtnTone::Ghost,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_organize_inbox_all(cx);
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child("Pick which unorganized downloads to move into your Veyra library and add to your app menu."),
+                )
+                .child(inbox_list),
+        );
+    }
+
+    // Bucket 3: Optional cleanup of older duplicate copies
+    if dup_count > 0 {
+        let mut dup_tags = h_flex().w_full().gap(px(5.0)).flex_wrap();
+        for d in plan.duplicate_files.iter().take(6) {
+            dup_tags = dup_tags.child(tag(d.file_name.clone(), p.bg_control, p.text_muted));
+        }
+        if dup_count > 6 {
+            dup_tags = dup_tags.child(tag(
+                format!("+{} more", dup_count - 6),
+                p.bg_control,
+                p.text_muted,
+            ));
+        }
+
+        body = body.child(
+            v_flex()
+                .w_full()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(if sel.clean_duplicates {
+                    p.warning
+                } else {
+                    p.hairline
+                })
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            h_flex()
+                                .gap(px(7.0))
+                                .items_center()
+                                .child(status_dot(p.warning))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_primary)
+                                        .child("Clean older duplicate copies"),
+                                )
+                                .child(tag(
+                                    format!("{dup_count} files · {}", format_bytes(dup_bytes)),
+                                    p.warning_wash,
+                                    p.warning,
+                                )),
+                        )
+                        .child(
+                            veyra_toggle("org-clean-dups", sel.clean_duplicates, p)
+                                .aria_label("Clean older duplicate copies")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_organize_clean_dups(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child("Removes superseded versions while keeping your newest managed copy safe."),
+                )
+                .child(dup_tags),
+        );
+    }
+
+    // All tidy empty state
+    if plan.is_empty() {
+        body = body.child(
+            v_flex()
+                .w_full()
+                .py(px(24.0))
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .size(px(36.0))
+                        .rounded(px(10.0))
+                        .bg(p.success_wash)
+                        .border_1()
+                        .border_color(p.success)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(IconName::Check).size(px(18.0)).text_color(p.success)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_primary)
+                        .child("Your AppImage library is completely organized"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child(if plan.appmanager_present {
+                            "All installed apps are managed by Veyra. You can safely uninstall AppManager anytime."
+                        } else {
+                            "No external launchers, unorganized downloads, or duplicate copies were found."
+                        }),
+                ),
+        );
+    }
+
+    // Optional Reversible Backup Restore bar
+    if let Some(bak) = &shell.latest_migration_backup {
+        let count = bak.launcher_count;
+        let created = bak.created_at.clone();
+        body = body.child(
+            h_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .bg(p.bg_input)
+                .border_1()
+                .border_color(p.hairline)
+                .justify_between()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_primary)
+                                .child("Migration backup available"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .truncate()
+                                .child(format!("{count} original shortcut(s) saved on {created}")),
+                        ),
+                )
+                .child(
+                    veyra_btn_sm(
+                        "org-restore-bak",
+                        "Restore backup",
+                        Some(IconName::RotateCw),
+                        BtnTone::Subtle,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request_confirm(
+                            ConfirmDialog {
+                                title: "Restore previous AppManager shortcuts?".into(),
+                                message: format!(
+                                    "Restores the {count} original desktop launcher(s) backed up on {created}."
+                                ),
+                                detail: Some("Your app files and personal data remain untouched".into()),
+                                confirm_label: "Restore shortcuts".into(),
+                                action: ConfirmAction::RestoreMigrationBackup,
+                            },
+                            cx,
+                        );
+                    })),
+                ),
+        );
+    }
+
+    let card = div()
+        .id("organize-card")
+        .w(px(620.0))
+        .max_h(px(760.0))
+        .rounded(px(12.0))
+        .bg(p.bg_elevated)
+        .border_1()
+        .border_color(p.border_control_hover)
+        .shadow_lg()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        // Header
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(20.0))
+                .py(px(16.0))
+                .border_b_1()
+                .border_color(p.hairline)
+                .justify_between()
+                .items_start()
+                .gap(px(12.0))
+                .flex_shrink_0()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(12.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .size(px(32.0))
+                                .rounded(px(8.0))
+                                .bg(p.accent_wash)
+                                .border_1()
+                                .border_color(p.accent_border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .child(
+                                    Icon::new(IconName::Inbox)
+                                        .size(px(15.0))
+                                        .text_color(p.accent),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.text_primary)
+                                        .child("Organize & Migrate AppImages"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child("Choose what Veyra should migrate, move, or clean up. Your app data is never touched."),
+                                ),
+                        ),
+                )
+                .child(
+                    veyra_icon_btn("org-close", IconName::Close, "Close", false, p)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_organize_modal(cx);
+                        })),
+                ),
+        )
+        // Scrollable Body with crisp vertical scrollbar
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("organize-body-scroll")
+                        .size_full()
+                        .track_scroll(&shell.organize_scroll)
+                        .overflow_y_scroll()
+                        .px(px(20.0))
+                        .py(px(16.0))
+                        .child(body),
+                )
+                .child(Scrollbar::vertical(&shell.organize_scroll)),
+        )
+        // Footer
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(18.0))
+                .py(px(12.0))
+                .bg(p.bg_secondary)
+                .border_t_1()
+                .border_color(p.hairline)
+                .justify_between()
+                .items_center()
+                .gap(px(12.0))
+                .flex_shrink_0()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(keycap("Esc", p))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .truncate()
+                                .child(footer_summary),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .flex_shrink_0()
+                        .child(
+                            veyra_btn("org-cancel", "Cancel", None, BtnTone::Subtle, p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_organize_modal(cx);
+                                })),
+                        )
+                        .child(
+                            veyra_btn(
+                                "org-apply",
+                                if running {
+                                    "Organizing…"
+                                } else {
+                                    "Apply changes"
+                                },
+                                Some(IconName::Check),
+                                if total_actions > 0 && !running {
+                                    BtnTone::Accent
+                                } else {
+                                    BtnTone::Subtle
+                                },
+                                p,
+                            )
+                            .when(total_actions == 0 || running, |el| el.opacity(0.5))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if total_actions > 0 && !this.organize_running {
+                                    this.execute_organize(cx);
+                                }
+                            })),
+                        ),
+                ),
+        )
+        .with_animation(
+            SharedString::from(format!("org-anim-{}", shell.organize_anim_epoch)),
+            Animation::new(DIALOG_OPEN).with_easing(ease_out),
+            |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 8.0)),
+        );
+
+    div()
+        .id("organize-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000084))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.0))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.close_organize_modal(cx);
+        }))
+        .child(card)
 }
