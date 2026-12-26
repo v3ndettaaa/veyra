@@ -1,8 +1,8 @@
 use crate::shell::VeyraShell;
-use crate::state::{NavSection, SettingsTab};
+use crate::state::{ConfirmAction, ConfirmDialog, NavSection, SettingsTab};
 use crate::widgets::{
-    BtnTone, meta_row, section_heading, segment_item, segmented_track, setting_row, veyra_btn,
-    veyra_input, veyra_toggle,
+    BtnTone, meta_row, section_heading, segment_item, segmented_track, setting_row, tag,
+    veyra_brand_icon, veyra_btn, veyra_input, veyra_toggle,
 };
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,7 +23,8 @@ pub fn render_settings(
         SettingsTab::Appearance => render_appearance_tab(shell, cx).into_any_element(),
         SettingsTab::Typography => render_typography_tab(shell, window, cx).into_any_element(),
         SettingsTab::AppImages => render_appimages_tab(shell, cx).into_any_element(),
-        SettingsTab::About => render_about_tab(shell, cx).into_any_element(),
+        SettingsTab::System => render_system_tab(shell, window, cx).into_any_element(),
+        SettingsTab::About => render_about_tab(shell, window, cx).into_any_element(),
     };
 
     h_flex()
@@ -758,7 +759,230 @@ fn render_appimages_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
         )
 }
 
-fn render_about_tab(shell: &VeyraShell, _cx: &mut Context<VeyraShell>) -> impl IntoElement {
+fn render_system_tab(
+    shell: &VeyraShell,
+    window: &Window,
+    cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
+    let p = &shell.palette;
+    let sc = &shell.sys_control;
+    let ntp_active = sc.ntp_active;
+
+    const COMMON_TIMEZONES: &[&str] = &[
+        "Asia/Tehran",
+        "UTC",
+        "Europe/London",
+        "Europe/Berlin",
+        "America/New_York",
+        "Asia/Tokyo",
+    ];
+
+    v_flex()
+        .w_full()
+        .gap(px(26.0))
+        .child(page_title("System & Input", p))
+        // Date, Time & NTP
+        .child(
+            v_flex()
+                .w_full()
+                .child(section_heading("Date & time", p))
+                .child(setting_row(
+                    "Local clock",
+                    if sc.local_time.is_empty() {
+                        "Reading timedatectl…"
+                    } else {
+                        sc.local_time.as_str()
+                    },
+                    tag(
+                        if sc.clock_synced {
+                            "Synced"
+                        } else {
+                            "Unsynced"
+                        },
+                        if sc.clock_synced {
+                            p.success_wash
+                        } else {
+                            p.warning_wash
+                        },
+                        if sc.clock_synced {
+                            p.success
+                        } else {
+                            p.warning
+                        },
+                    ),
+                    p,
+                ))
+                .child(setting_row(
+                    "Automatic network time (NTP)",
+                    "Keep system clock synchronized automatically using systemd-timesyncd.",
+                    veyra_toggle("sys-ntp-sw", ntp_active, p)
+                        .aria_label("Automatic network time")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let next = !ntp_active;
+                            this.request_confirm(
+                                ConfirmDialog {
+                                    title: format!(
+                                        "{} automatic network time?",
+                                        if next { "Enable" } else { "Disable" }
+                                    ),
+                                    message: "Updates systemd NTP clock synchronization via timedatectl.".into(),
+                                    detail: Some("Requires Polkit authorization".into()),
+                                    confirm_label: if next { "Enable NTP".into() } else { "Disable NTP".into() },
+                                    action: ConfirmAction::SetNtp(next),
+                                },
+                                cx,
+                            );
+                        })),
+                    p,
+                ))
+                .child(setting_row(
+                    "Timezone",
+                    format!(
+                        "Current: {}",
+                        if sc.timezone.is_empty() {
+                            "Unknown"
+                        } else {
+                            sc.timezone.as_str()
+                        }
+                    ),
+                    segmented_track(p).children(COMMON_TIMEZONES.iter().map(|&tz| {
+                        let active = sc.timezone == tz;
+                        let short = tz.rsplit('/').next().unwrap_or(tz).replace('_', " ");
+                        segment_item(SharedString::from(format!("tz-{tz}")), short, active, p)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !active {
+                                    this.request_confirm(
+                                        ConfirmDialog {
+                                            title: format!("Change timezone to {tz}?"),
+                                            message:
+                                                "Updates the system timezone via timedatectl."
+                                                    .into(),
+                                            detail: Some(tz.into()),
+                                            confirm_label: "Apply timezone".into(),
+                                            action: ConfirmAction::SetTimezone(tz.to_string()),
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }))
+                    })),
+                    p,
+                )),
+        )
+        // Keyboard & Language
+        .child(
+            v_flex()
+                .w_full()
+                .child(section_heading("Keyboard & language", p))
+                .child(setting_row(
+                    "Active keyboard layout",
+                    format!(
+                        "Configured: {}",
+                        if sc.keyboard_layouts.is_empty() {
+                            "System default"
+                        } else {
+                            sc.keyboard_layouts.as_str()
+                        }
+                    ),
+                    h_flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(tag(
+                            if sc.active_keymap.is_empty() {
+                                "Default".to_string()
+                            } else {
+                                sc.active_keymap.clone()
+                            },
+                            p.accent_wash,
+                            p.accent,
+                        ))
+                        .when(sc.hyprland_keyboard_control, |el| {
+                            el.child(
+                                veyra_btn(
+                                    "sys-kb-next",
+                                    "Next layout",
+                                    Some(IconName::Globe),
+                                    BtnTone::Subtle,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.switch_keyboard_layout(cx);
+                                })),
+                            )
+                        }),
+                    p,
+                ))
+                .when(!sc.system_locale.is_empty(), |el| {
+                    el.child(meta_row(
+                        "System locale",
+                        sc.system_locale.clone(),
+                        true,
+                        &shell.resolved_mono_font,
+                        p,
+                    ))
+                }),
+        )
+        // Computer Identity (Hostname)
+        .child(
+            v_flex()
+                .w_full()
+                .child(section_heading("Computer identity", p))
+                .child(setting_row(
+                    "Device hostname",
+                    format!("Current network name: {}", sc.hostname),
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(div().w(px(180.0)).child(veyra_input(
+                            "sys-hostname-input",
+                            &shell.hostname_input,
+                            None,
+                            window,
+                            cx,
+                            p,
+                        )))
+                        .child(
+                            veyra_btn(
+                                "sys-hostname-apply",
+                                "Rename",
+                                None,
+                                BtnTone::Subtle,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next =
+                                    this.hostname_input.read(cx).value().trim().to_string();
+                                if next.is_empty() || next == this.sys_control.hostname {
+                                    this.status_message =
+                                        "Enter a new hostname to rename this device".into();
+                                    cx.notify();
+                                    return;
+                                }
+                                this.request_confirm(
+                                    ConfirmDialog {
+                                        title: format!("Rename device to \"{next}\"?"),
+                                        message: "Updates the static system hostname using hostnamectl.".into(),
+                                        detail: Some(format!(
+                                            "{} → {next}",
+                                            this.sys_control.hostname
+                                        )),
+                                        confirm_label: "Rename".into(),
+                                        action: ConfirmAction::SetHostname(next),
+                                    },
+                                    cx,
+                                );
+                            })),
+                        ),
+                    p,
+                )),
+        )
+}
+
+fn render_about_tab(
+    shell: &VeyraShell,
+    window: &Window,
+    _cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
     let p = &shell.palette;
     v_flex()
         .w_full()
@@ -770,13 +994,7 @@ fn render_about_tab(shell: &VeyraShell, _cx: &mut Context<VeyraShell>) -> impl I
                 .pb(px(18.0))
                 .border_b_1()
                 .border_color(p.hairline)
-                .child(
-                    img(ImageSource::Resource(Resource::Embedded(
-                        "icons/veyra-256.png".into(),
-                    )))
-                    .size(px(64.0))
-                    .rounded(px(15.0)),
-                )
+                .child(veyra_brand_icon(64.0, window.scale_factor(), p))
                 .child(
                     v_flex()
                         .gap(px(3.0))

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 740 740">
   <title>Veyra</title>
-  <rect x="10" y="10" width="720" height="720" rx="158" fill="#060708" stroke="#262829" stroke-width="6"/>
+  <rect x="14" y="14" width="712" height="712" rx="164" fill="#090A0C" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="16"/>
   <path fill="#1BB5A6" d="M100 170H278L405 466 535 170H630L415 620H315Z"/>
   <path fill="#F5F7F7" d="M305 170H399L451 297 405 408Z"/>
 </svg>

@@ -11,23 +11,39 @@ use veyra_ui::{
     ToggleCommandPalette, ToggleSidebar, ToggleTheme, VeyraShell,
 };
 
-const VEYRA_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/veyra-256.png");
+const VEYRA_MARK_22: &[u8] = include_bytes!("../../../assets/icons/veyra-mark-22.png");
+const VEYRA_MARK_44: &[u8] = include_bytes!("../../../assets/icons/veyra-mark-44.png");
+const VEYRA_MARK_62: &[u8] = include_bytes!("../../../assets/icons/veyra-mark-62.png");
+const VEYRA_MARK_124: &[u8] = include_bytes!("../../../assets/icons/veyra-mark-124.png");
+const VEYRA_ICON_256: &[u8] = include_bytes!("../../../assets/icons/veyra-256.png");
 
-/// Composite asset source serving Veyra's custom icon alongside `gpui-kit`'s icons.
+/// Composite asset source serving Veyra's custom HiDPI icons alongside `gpui-kit`'s icons.
 struct VeyraAssets;
 
 impl AssetSource for VeyraAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match path {
-            "icons/veyra-256.png" => Ok(Some(Cow::Borrowed(VEYRA_ICON_PNG))),
+            "icons/veyra-mark-22.png" => Ok(Some(Cow::Borrowed(VEYRA_MARK_22))),
+            "icons/veyra-mark-44.png" => Ok(Some(Cow::Borrowed(VEYRA_MARK_44))),
+            "icons/veyra-mark-62.png" => Ok(Some(Cow::Borrowed(VEYRA_MARK_62))),
+            "icons/veyra-mark-124.png" => Ok(Some(Cow::Borrowed(VEYRA_MARK_124))),
+            "icons/veyra-256.png" => Ok(Some(Cow::Borrowed(VEYRA_ICON_256))),
             other => KitAssets.load(other),
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut items = KitAssets.list(path)?;
-        if "icons/veyra-256.png".starts_with(path) {
-            items.push("icons/veyra-256.png".into());
+        for key in [
+            "icons/veyra-mark-22.png",
+            "icons/veyra-mark-44.png",
+            "icons/veyra-mark-62.png",
+            "icons/veyra-mark-124.png",
+            "icons/veyra-256.png",
+        ] {
+            if key.starts_with(path) {
+                items.push(key.into());
+            }
         }
         Ok(items)
     }

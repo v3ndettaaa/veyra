@@ -658,3 +658,44 @@ pub fn app_icon_view(
         .child(initial)
         .into_any_element()
 }
+
+/// Renders Veyra's iconic brand emblem at exact 1:1 physical pixel density (no downscale blur)
+/// framed by a single crisp GPU-antialiased subtle white rim border.
+pub fn veyra_brand_icon(size_px: f32, scale_factor: f32, p: &VeyraPalette) -> Div {
+    let hidpi = scale_factor > 1.25;
+    let asset = if size_px <= 32.0 {
+        if hidpi {
+            "icons/veyra-mark-44.png"
+        } else {
+            "icons/veyra-mark-22.png"
+        }
+    } else if hidpi {
+        "icons/veyra-mark-124.png"
+    } else {
+        "icons/veyra-mark-62.png"
+    };
+    let radius = if size_px <= 32.0 { 6.0 } else { 14.0 };
+    let border: Hsla = if p.is_dark {
+        rgba(0xFFFFFF42).into()
+    } else {
+        rgba(0x00000024).into()
+    };
+
+    div()
+        .size(px(size_px))
+        .rounded(px(radius))
+        .bg(rgb(0x090A0C))
+        .border_1()
+        .border_color(border)
+        .overflow_hidden()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            img(ImageSource::Resource(Resource::Embedded(asset.into())))
+                .size_full()
+                .rounded(px((radius - 1.0).max(0.0)))
+                .object_fit(ObjectFit::Cover),
+        )
+}

@@ -1,8 +1,10 @@
 pub mod cleaner;
 pub mod connectivity;
 pub mod devices;
+pub mod disks;
 pub mod fonts;
 pub mod monitor;
+pub mod security;
 pub mod services;
 
 pub use cleaner::{CleanupTarget, execute_cleanup, scan_cleanup_targets};
@@ -16,6 +18,11 @@ pub use devices::{
     load_devices_snapshot, set_brightness_percent, set_default_audio_sink, set_power_profile,
     set_volume_percent, toggle_mic_mute, toggle_volume_mute,
 };
+pub use disks::{
+    BlockDisk, BlockPartition, BtrfsSubvolume, SnapshotBackend, StorageHardwareSnapshot,
+    SystemSnapshotEntry, create_system_snapshot, eject_removable_disk,
+    load_storage_hardware_snapshot, mount_block_device, unmount_block_device,
+};
 pub use fonts::{
     FontFaceInfo, FontFamilyInfo, FontInventory, FontSource, RemoteFontEntry, RemoteFontProvider,
     apply_system_gtk_font, disabled_fonts_root, fetch_google_font_preview,
@@ -27,6 +34,12 @@ pub use fonts::{
 pub use monitor::{
     DiskSnapshot, GpuSnapshot, ProcessEntry, SensorReading, SystemSnapshot, SystemTelemetry,
     kill_process, terminate_process,
+};
+pub use security::{
+    FirewallBackend, FirewallSnapshot, SavedWifiProfile, SystemControlSnapshot, forget_saved_wifi,
+    load_firewall_snapshot, load_saved_wifi_profiles, load_system_control_snapshot,
+    read_saved_wifi_password, set_firewall_enabled, set_ntp_enabled, set_system_hostname,
+    set_system_timezone, set_wifi_autoconnect, switch_next_keyboard_layout,
 };
 pub use services::{
     AutostartEntry, ServiceScope, SystemdUnit, control_unit, fetch_unit_logs, list_autostart,

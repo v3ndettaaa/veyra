@@ -3,7 +3,9 @@ use gpui_kit::component::IconName;
 use std::collections::VecDeque;
 use veyra_appimage::AppImageItem;
 use veyra_packages::{PackageSource, UpgradeAction};
-use veyra_system::{CleanupTarget, FontFamilyInfo, ServiceScope};
+use veyra_system::{
+    BlockDisk, CleanupTarget, FirewallBackend, FontFamilyInfo, ServiceScope, SnapshotBackend,
+};
 
 actions!(
     veyra,
@@ -87,15 +89,17 @@ pub enum SettingsTab {
     Appearance,
     Typography,
     AppImages,
+    System,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
         Self::AppImages,
+        Self::System,
         Self::About,
     ];
 
@@ -105,6 +109,7 @@ impl SettingsTab {
             Self::Appearance => "Appearance",
             Self::Typography => "Typography",
             Self::AppImages => "AppImages",
+            Self::System => "System & Input",
             Self::About => "About",
         }
     }
@@ -270,6 +275,8 @@ pub enum CommandAction {
     CheckUpdates,
     RescanAppImages,
     ImportFonts,
+    OpenSystemSettings,
+    SwitchKeyboardLayout,
     ToggleWifi,
     ToggleBluetooth,
     ToggleMute,
@@ -296,15 +303,29 @@ pub enum ConfirmAction {
     RemoveArchOrphans,
     RemoveUserFont(Box<FontFamilyInfo>),
     ApplyGtkFont { family: String, mono: bool },
+    EjectDisk(Box<BlockDisk>),
+    CreateSnapshot { backend: SnapshotBackend, note: String },
+    ToggleFirewall { backend: FirewallBackend, enable: bool },
+    ForgetWifi(String),
+    SetNtp(bool),
+    SetTimezone(String),
+    SetHostname(String),
     KillProcess { pid: u32, name: String },
 }
 
 impl ConfirmAction {
     pub fn is_destructive(&self) -> bool {
-        !matches!(
-            self,
-            Self::ApplyGtkFont { .. } | Self::InstallPackage(_)
-        )
+        match self {
+            Self::ApplyGtkFont { .. }
+            | Self::InstallPackage(_)
+            | Self::EjectDisk(_)
+            | Self::CreateSnapshot { .. }
+            | Self::SetNtp(_)
+            | Self::SetTimezone(_)
+            | Self::SetHostname(_) => false,
+            Self::ToggleFirewall { enable, .. } => !*enable,
+            _ => true,
+        }
     }
 }
 

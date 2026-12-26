@@ -1,8 +1,8 @@
 use crate::state::*;
 use crate::views;
 use crate::widgets::{
-    BtnTone, hairline_bar, keycap, keycap_pair, status_dot, tag, veyra_btn, veyra_btn_sm,
-    veyra_icon_btn,
+    BtnTone, hairline_bar, keycap, keycap_pair, status_dot, tag, veyra_brand_icon, veyra_btn,
+    veyra_btn_sm, veyra_icon_btn,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -33,17 +33,23 @@ use veyra_packages::{
     search_store,
 };
 use veyra_system::{
-    AutostartEntry, BluetoothSnapshot, CleanupTarget, DevicesSnapshot, FontFamilyInfo,
-    FontInventory, FontSource, NetworkSnapshot, PowerProfile, RemoteFontEntry, RemoteFontProvider,
-    ServiceScope, SystemSnapshot, SystemTelemetry, SystemdUnit, apply_system_gtk_font,
-    bluetooth_connect, bluetooth_disconnect, bluetooth_set_power, control_unit, execute_cleanup,
-    fetch_google_font_preview, fetch_google_fonts_catalog, fetch_unit_logs, install_google_font,
-    install_local_font_paths, install_nerd_font, kill_process, list_autostart, list_systemd_units,
-    load_bluetooth_snapshot, load_devices_snapshot, load_installed_fonts, load_network_snapshot,
-    nerd_fonts_catalog, pick_local_font_files, read_current_gtk_font, refresh_font_cache,
-    remove_user_font, scan_cleanup_targets, set_brightness_percent, set_default_audio_sink, set_power_profile,
-    set_user_font_enabled, set_volume_percent, terminate_process, toggle_autostart,
-    toggle_mic_mute, toggle_volume_mute, wifi_connect, wifi_set_enabled,
+    AutostartEntry, BlockDisk, BluetoothSnapshot, CleanupTarget, DevicesSnapshot, FirewallBackend,
+    FirewallSnapshot, FontFamilyInfo, FontInventory, FontSource, NetworkSnapshot, PowerProfile,
+    RemoteFontEntry, RemoteFontProvider, SavedWifiProfile, ServiceScope, SnapshotBackend,
+    StorageHardwareSnapshot, SystemControlSnapshot, SystemSnapshot, SystemTelemetry, SystemdUnit,
+    apply_system_gtk_font, bluetooth_connect, bluetooth_disconnect, bluetooth_set_power,
+    control_unit, create_system_snapshot, eject_removable_disk, execute_cleanup,
+    fetch_google_font_preview, fetch_google_fonts_catalog, fetch_unit_logs, forget_saved_wifi,
+    install_google_font, install_local_font_paths, install_nerd_font, kill_process, list_autostart,
+    list_systemd_units, load_bluetooth_snapshot, load_devices_snapshot, load_firewall_snapshot,
+    load_installed_fonts, load_network_snapshot, load_saved_wifi_profiles,
+    load_storage_hardware_snapshot, load_system_control_snapshot, mount_block_device,
+    nerd_fonts_catalog, pick_local_font_files, read_current_gtk_font, read_saved_wifi_password,
+    refresh_font_cache, remove_user_font, scan_cleanup_targets, set_brightness_percent,
+    set_default_audio_sink, set_firewall_enabled, set_ntp_enabled, set_power_profile,
+    set_system_hostname, set_system_timezone, set_user_font_enabled, set_volume_percent,
+    set_wifi_autoconnect, switch_next_keyboard_layout, terminate_process, toggle_autostart,
+    toggle_mic_mute, toggle_volume_mute, unmount_block_device, wifi_connect, wifi_set_enabled,
 };
 use veyra_theme::{
     DIALOG_OPEN, SystemFonts, VeyraPalette, apply_theme, discover_system_fonts, ease_out,
@@ -107,10 +113,14 @@ pub struct VeyraShell {
     pub selected_unit_name: Option<String>,
     pub selected_unit_logs: Vec<String>,
 
-    // Connectivity, Devices, Storage
+    // Connectivity, Devices, Storage & System Controls
     pub network: NetworkSnapshot,
+    pub firewall: FirewallSnapshot,
+    pub saved_wifi: Vec<SavedWifiProfile>,
     pub bluetooth: BluetoothSnapshot,
     pub devices: DevicesSnapshot,
+    pub storage_hw: StorageHardwareSnapshot,
+    pub sys_control: SystemControlSnapshot,
     pub cleanup_targets: Vec<CleanupTarget>,
 
     // Fonts Hub (Installed, Google Fonts, Nerd Fonts, Live Specimens)
@@ -164,6 +174,7 @@ pub struct VeyraShell {
     pub proc_search: Entity<InputState>,
     pub service_search: Entity<InputState>,
     pub font_search: Entity<InputState>,
+    pub hostname_input: Entity<InputState>,
 
     pub focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -226,6 +237,12 @@ impl VeyraShell {
         let proc_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter processes…"));
         let service_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter units…"));
         let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter system fonts…"));
+        let initial_hostname = distro.hostname.clone();
+        let hostname_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Device hostname…");
+            st.set_value(initial_hostname, window, cx);
+            st
+        });
         let font_hub_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search fonts…")
         });
@@ -331,6 +348,7 @@ impl VeyraShell {
             &service_search,
             &font_search,
             &font_preview_input,
+            &hostname_input,
         ] {
             subs.push(cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change | InputEvent::Focus | InputEvent::Blur) {
@@ -426,6 +444,7 @@ impl VeyraShell {
             "appearance" => SettingsTab::Appearance,
             "typography" => SettingsTab::Typography,
             "appimages" => SettingsTab::AppImages,
+            "system" | "input" | "time" => SettingsTab::System,
             "about" => SettingsTab::About,
             _ => SettingsTab::Appearance,
         };
@@ -521,8 +540,12 @@ impl VeyraShell {
             selected_unit_name: None,
             selected_unit_logs: Vec::new(),
             network: NetworkSnapshot::default(),
+            firewall: FirewallSnapshot::default(),
+            saved_wifi: Vec::new(),
             bluetooth: BluetoothSnapshot::default(),
             devices: DevicesSnapshot::default(),
+            storage_hw: StorageHardwareSnapshot::default(),
+            sys_control: SystemControlSnapshot::default(),
             cleanup_targets: Vec::new(),
             font_inventory: FontInventory::default(),
             fonts_loading: true,
@@ -587,6 +610,7 @@ impl VeyraShell {
             proc_search,
             service_search,
             font_search,
+            hostname_input,
             focus_handle,
             _subscriptions: subs,
         };
@@ -598,6 +622,8 @@ impl VeyraShell {
         shell.reload_devices(cx);
         shell.reload_services(cx);
         shell.reload_cleaner(cx);
+        shell.reload_storage_hw(cx);
+        shell.reload_sys_control(cx);
         shell.reload_fonts(cx);
         if shell.font_hub_tab == FontHubTab::Google {
             shell.load_google_catalog(false, cx);
@@ -709,6 +735,17 @@ impl VeyraShell {
             ConfirmAction::ApplyGtkFont { family, mono } => {
                 self.apply_font_to_system_gtk(family, mono, cx);
             }
+            ConfirmAction::EjectDisk(disk) => self.eject_disk(*disk, cx),
+            ConfirmAction::CreateSnapshot { backend, note } => {
+                self.create_snapshot(backend, note, cx);
+            }
+            ConfirmAction::ToggleFirewall { backend, enable } => {
+                self.toggle_firewall(backend, enable, cx);
+            }
+            ConfirmAction::ForgetWifi(name) => self.forget_wifi_profile(name, cx),
+            ConfirmAction::SetNtp(enable) => self.apply_ntp(enable, cx),
+            ConfirmAction::SetTimezone(tz) => self.apply_timezone(tz, cx),
+            ConfirmAction::SetHostname(name) => self.apply_hostname(name, cx),
             ConfirmAction::KillProcess { pid, name } => {
                 self.signal_process(pid, &name, true, cx);
             }
@@ -742,8 +779,12 @@ impl VeyraShell {
             NavSection::Services => self.reload_services(cx),
             NavSection::Connectivity => self.reload_connectivity(cx),
             NavSection::DevicesPower => self.reload_devices(cx),
-            NavSection::StorageCleaner => self.reload_cleaner(cx),
-            NavSection::Monitor | NavSection::Settings => {}
+            NavSection::StorageCleaner => {
+                self.reload_cleaner(cx);
+                self.reload_storage_hw(cx);
+            }
+            NavSection::Settings => self.reload_sys_control(cx),
+            NavSection::Monitor => {}
         }
     }
 
@@ -1686,13 +1727,120 @@ impl VeyraShell {
 
     pub fn reload_connectivity(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let (net, bt) = cx
+            let (net, bt, fw, saved) = cx
                 .background_executor()
-                .spawn(async move { (load_network_snapshot(), load_bluetooth_snapshot()) })
+                .spawn(async move {
+                    (
+                        load_network_snapshot(),
+                        load_bluetooth_snapshot(),
+                        load_firewall_snapshot(),
+                        load_saved_wifi_profiles(),
+                    )
+                })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.network = net;
                 shell.bluetooth = bt;
+                shell.firewall = fw;
+                shell.saved_wifi = saved;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_firewall(
+        &mut self,
+        backend: FirewallBackend,
+        enable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.status_message = format!(
+            "{} {}…",
+            if enable { "Enabling" } else { "Disabling" },
+            backend.label()
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_firewall_enabled(backend, enable) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_connectivity(cx);
+                    }
+                    Err(e) => shell.status_message = format!("Firewall error: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_wifi_autoconnect(
+        &mut self,
+        name: String,
+        autoconnect: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_wifi_autoconnect(&name, autoconnect) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_connectivity(cx);
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn copy_wifi_password(&mut self, name: String, cx: &mut Context<Self>) {
+        let label = name.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { read_saved_wifi_password(&name) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(psk) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(psk));
+                        shell.status_message =
+                            format!("Copied saved password for \"{label}\" to clipboard");
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn forget_wifi_profile(&mut self, name: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { forget_saved_wifi(&name) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_connectivity(cx);
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
                 cx.notify();
             });
         })
@@ -1859,6 +2007,214 @@ impl VeyraShell {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.cleanup_targets = targets;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reload_storage_hw(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let hw = cx
+                .background_executor()
+                .spawn(async move { load_storage_hardware_snapshot() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.storage_hw = hw;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn mount_partition(&mut self, dev_path: String, cx: &mut Context<Self>) {
+        self.status_message = format!("Mounting {dev_path}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { mount_block_device(&dev_path) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_storage_hw(cx);
+                    }
+                    Err(e) => shell.status_message = format!("Mount failed: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn unmount_partition(&mut self, dev_path: String, cx: &mut Context<Self>) {
+        self.status_message = format!("Unmounting {dev_path}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { unmount_block_device(&dev_path) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_storage_hw(cx);
+                    }
+                    Err(e) => shell.status_message = format!("Unmount failed: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn eject_disk(&mut self, disk: BlockDisk, cx: &mut Context<Self>) {
+        self.status_message = format!("Safely ejecting {}…", disk.model);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { eject_removable_disk(&disk) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_storage_hw(cx);
+                    }
+                    Err(e) => shell.status_message = format!("Eject failed: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_snapshot(
+        &mut self,
+        backend: SnapshotBackend,
+        note: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.status_message = format!("Creating {} snapshot…", backend.label());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { create_system_snapshot(backend, &note) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_storage_hw(cx);
+                    }
+                    Err(e) => shell.status_message = format!("Snapshot failed: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reload_sys_control(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let sc = cx
+                .background_executor()
+                .spawn(async move { load_system_control_snapshot() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.distro.hostname = sc.hostname.clone();
+                shell.sys_control = sc;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_ntp(&mut self, enable: bool, cx: &mut Context<Self>) {
+        self.status_message = "Updating NTP synchronization…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_ntp_enabled(enable) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_sys_control(cx);
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_timezone(&mut self, tz: String, cx: &mut Context<Self>) {
+        self.status_message = format!("Setting timezone to {tz}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_system_timezone(&tz) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_sys_control(cx);
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_hostname(&mut self, name: String, cx: &mut Context<Self>) {
+        self.status_message = format!("Renaming device to {name}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_system_hostname(&name) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_sys_control(cx);
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn switch_keyboard_layout(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { switch_next_keyboard_layout() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.reload_sys_control(cx);
+                    }
+                    Err(e) => shell.status_message = format!("{e}"),
+                }
                 cx.notify();
             });
         })
@@ -2441,7 +2797,7 @@ impl VeyraShell {
             PaletteCommand {
                 id: "nav-conn".into(),
                 title: "Go to Connectivity".into(),
-                subtitle: "Wi-Fi, NetworkManager, open sockets, Bluetooth".into(),
+                subtitle: "Wi-Fi, saved networks, firewall, open sockets, Bluetooth".into(),
                 shortcut: Some(("Ctrl", "7")),
                 icon: IconName::Network,
                 action: CommandAction::Navigate(NavSection::Connectivity),
@@ -2457,7 +2813,7 @@ impl VeyraShell {
             PaletteCommand {
                 id: "nav-storage".into(),
                 title: "Go to Storage & Clean".into(),
-                subtitle: "Disks, caches, orphans, cleanup".into(),
+                subtitle: "USB drives, Btrfs snapshots, caches, orphans, cleanup".into(),
                 shortcut: Some(("Ctrl", "9")),
                 icon: IconName::HardDrive,
                 action: CommandAction::Navigate(NavSection::StorageCleaner),
@@ -2469,6 +2825,14 @@ impl VeyraShell {
                 shortcut: Some(("Ctrl", ",")),
                 icon: IconName::Settings,
                 action: CommandAction::Navigate(NavSection::Settings),
+            },
+            PaletteCommand {
+                id: "nav-sys-input".into(),
+                title: "System & Input settings".into(),
+                subtitle: "Clock, NTP sync, timezone, keyboard layout, and hostname".into(),
+                shortcut: None,
+                icon: IconName::Globe,
+                action: CommandAction::OpenSystemSettings,
             },
             PaletteCommand {
                 id: "act-theme".into(),
@@ -2528,6 +2892,20 @@ impl VeyraShell {
             },
         ];
 
+        if self.sys_control.hyprland_keyboard_control {
+            cmds.push(PaletteCommand {
+                id: "act-kb-next".into(),
+                title: "Switch keyboard layout".into(),
+                subtitle: format!(
+                    "Current: {} ({})",
+                    self.sys_control.active_keymap, self.sys_control.keyboard_layouts
+                ),
+                shortcut: None,
+                icon: IconName::Globe,
+                action: CommandAction::SwitchKeyboardLayout,
+            });
+        }
+
         for ai in self.appimage_report.items.iter().take(24) {
             cmds.push(PaletteCommand {
                 id: format!("launch-ai-{}", ai.id),
@@ -2565,6 +2943,12 @@ impl VeyraShell {
                 self.navigate(NavSection::Fonts, cx);
                 self.import_local_fonts(cx);
             }
+            CommandAction::OpenSystemSettings => {
+                self.settings_tab = SettingsTab::System;
+                self.navigate(NavSection::Settings, cx);
+                self.reload_sys_control(cx);
+            }
+            CommandAction::SwitchKeyboardLayout => self.switch_keyboard_layout(cx),
             CommandAction::ToggleWifi => self.toggle_wifi(cx),
             CommandAction::ToggleBluetooth => self.toggle_bluetooth(cx),
             CommandAction::ToggleMute => self.toggle_audio_mute(cx),
@@ -2588,7 +2972,7 @@ impl VeyraShell {
         let p = &self.palette;
         let sidebar_w = if self.sidebar_collapsed { 52.0 } else { 224.0 };
         let compact = window.viewport_size().width < px(1020.);
-        let brand = img(SharedString::from("icons/veyra-256.png")).size(px(23.)).flex_shrink_0();
+        let brand = veyra_brand_icon(24.0, window.scale_factor(), p);
 
         h_flex()
             .w_full()
