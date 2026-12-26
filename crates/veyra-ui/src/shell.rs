@@ -16,6 +16,8 @@ use gpui_kit::*;
 use smol::Timer;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use veyra_appimage::{
@@ -37,23 +39,25 @@ use veyra_packages::{
     reset_flatpak_overrides, search_store, set_flatpak_permission,
 };
 use veyra_system::{
-    AutostartEntry, BlockDisk, BluetoothSnapshot, CleanupTarget, DevicesSnapshot, FirewallBackend,
-    FirewallSnapshot, FontFamilyInfo, FontInventory, FontSource, NetworkSnapshot, PowerProfile,
-    RemoteFontEntry, RemoteFontProvider, SavedWifiProfile, ServiceScope, SnapshotBackend,
-    StorageHardwareSnapshot, SystemControlSnapshot, SystemSnapshot, SystemTelemetry, SystemdUnit,
-    apply_system_gtk_font, bluetooth_connect, bluetooth_disconnect, bluetooth_set_power,
-    control_unit, create_system_snapshot, eject_removable_disk, execute_cleanup,
-    fetch_google_font_preview, fetch_google_fonts_catalog, fetch_unit_logs, forget_saved_wifi,
-    install_google_font, install_local_font_paths, install_nerd_font, kill_process, list_autostart,
-    list_systemd_units, load_bluetooth_snapshot, load_devices_snapshot, load_firewall_snapshot,
-    load_installed_fonts, load_network_snapshot, load_saved_wifi_profiles,
+    AutostartEntry, BlockDisk, BluetoothSnapshot, CleanupTarget, DefaultAppCategory,
+    DefaultAppsSnapshot, DevicesSnapshot, DiskUsageReport, FirewallBackend, FirewallSnapshot,
+    FontFamilyInfo, FontInventory, FontSource, NetworkSnapshot, PowerProfile, RemoteFontEntry,
+    RemoteFontProvider, SavedWifiProfile, ServiceScope, SnapshotBackend, StorageHardwareSnapshot,
+    SystemControlSnapshot, SystemSnapshot, SystemTelemetry, SystemdUnit, apply_system_gtk_font,
+    bluetooth_connect, bluetooth_disconnect, bluetooth_set_power, control_unit,
+    create_system_snapshot, eject_removable_disk, execute_cleanup, fetch_google_font_preview,
+    fetch_google_fonts_catalog, fetch_unit_logs, forget_saved_wifi, install_google_font,
+    install_local_font_paths, install_nerd_font, kill_process, list_autostart, list_systemd_units,
+    load_bluetooth_snapshot, load_default_apps_snapshot, load_devices_snapshot,
+    load_firewall_snapshot, load_installed_fonts, load_network_snapshot, load_saved_wifi_profiles,
     load_storage_hardware_snapshot, load_system_control_snapshot, mount_block_device,
-    nerd_fonts_catalog, pick_local_font_files, read_current_gtk_font, read_saved_wifi_password,
-    refresh_font_cache, remove_user_font, scan_cleanup_targets, set_brightness_percent,
-    set_default_audio_sink, set_firewall_enabled, set_ntp_enabled, set_power_profile,
-    set_system_hostname, set_system_timezone, set_user_font_enabled, set_volume_percent,
-    set_wifi_autoconnect, switch_next_keyboard_layout, terminate_process, toggle_autostart,
-    toggle_mic_mute, toggle_volume_mute, unmount_block_device, wifi_connect, wifi_set_enabled,
+    move_path_to_trash, nerd_fonts_catalog, pick_local_font_files, read_current_gtk_font,
+    read_saved_wifi_password, refresh_font_cache, remove_user_font, scan_cleanup_targets,
+    scan_disk_usage_streaming, set_brightness_percent, set_default_app, set_default_audio_sink,
+    set_firewall_enabled, set_ntp_enabled, set_power_profile, set_system_hostname,
+    set_system_timezone, set_user_font_enabled, set_volume_percent, set_wifi_autoconnect,
+    switch_next_keyboard_layout, terminate_process, toggle_autostart, toggle_mic_mute,
+    toggle_volume_mute, unmount_block_device, wifi_connect, wifi_set_enabled,
 };
 use veyra_theme::{
     DIALOG_OPEN, SystemFonts, VeyraPalette, apply_theme, discover_system_fonts, ease_out,
@@ -141,6 +145,19 @@ pub struct VeyraShell {
     pub storage_hw: StorageHardwareSnapshot,
     pub sys_control: SystemControlSnapshot,
     pub cleanup_targets: Vec<CleanupTarget>,
+    pub storage_tab: StorageTab,
+    pub disk_usage: Option<DiskUsageReport>,
+    pub disk_usage_loading: bool,
+    pub disk_usage_progress: Option<(usize, usize)>,
+    pub disk_usage_error: Option<String>,
+    pub disk_usage_root: PathBuf,
+    pub disk_usage_show_hidden: bool,
+    pub disk_usage_epoch: u64,
+    pub disk_usage_cancel: Arc<AtomicBool>,
+    pub disk_usage_cache: HashMap<PathBuf, DiskUsageReport>,
+    pub default_apps: DefaultAppsSnapshot,
+    pub default_apps_loading: bool,
+    pub expanded_default_cat: Option<DefaultAppCategory>,
 
     // Fonts Hub (Installed, Google Fonts, Nerd Fonts, Live Specimens)
     pub font_inventory: FontInventory,
@@ -464,9 +481,26 @@ impl VeyraShell {
             "typography" => SettingsTab::Typography,
             "appimages" => SettingsTab::AppImages,
             "system" | "input" | "time" => SettingsTab::System,
+            "defaults" | "default-apps" => SettingsTab::DefaultApps,
             "about" => SettingsTab::About,
             _ => SettingsTab::Appearance,
         };
+
+        let initial_storage_tab = match std::env::var("VEYRA_STORAGE_TAB")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
+            "analyzer" | "usage" | "disk" => StorageTab::Analyzer,
+            _ => StorageTab::Overview,
+        };
+
+        let initial_analyzer_root = std::env::var("VEYRA_ANALYZER_ROOT")
+            .ok()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"));
 
         let initial_font_tab = match std::env::var("VEYRA_FONT_TAB")
             .unwrap_or_default()
@@ -591,6 +625,19 @@ impl VeyraShell {
             storage_hw: StorageHardwareSnapshot::default(),
             sys_control: SystemControlSnapshot::default(),
             cleanup_targets: Vec::new(),
+            storage_tab: initial_storage_tab,
+            disk_usage: None,
+            disk_usage_loading: false,
+            disk_usage_progress: None,
+            disk_usage_error: None,
+            disk_usage_root: initial_analyzer_root,
+            disk_usage_show_hidden: true,
+            disk_usage_epoch: 0,
+            disk_usage_cancel: Arc::new(AtomicBool::new(false)),
+            disk_usage_cache: HashMap::new(),
+            default_apps: DefaultAppsSnapshot::default(),
+            default_apps_loading: false,
+            expanded_default_cat: None,
             font_inventory: FontInventory::default(),
             fonts_loading: true,
             google_fonts: Vec::new(),
@@ -678,6 +725,17 @@ impl VeyraShell {
         if shell.active_section == NavSection::Settings && shell.settings_tab == SettingsTab::About {
             shell.check_veyra_self_update(cx);
         }
+        if shell.active_section == NavSection::Settings
+            && shell.settings_tab == SettingsTab::DefaultApps
+        {
+            shell.reload_default_apps(cx);
+        }
+        if shell.active_section == NavSection::StorageCleaner
+            && shell.storage_tab == StorageTab::Analyzer
+        {
+            let root = shell.disk_usage_root.clone();
+            shell.scan_disk_usage_path(root, false, cx);
+        }
         if shell.config.general.auto_check_updates {
             shell.trigger_check_updates(cx);
         }
@@ -732,6 +790,21 @@ impl VeyraShell {
         if section == NavSection::Discover && self.store_apps.is_empty() && !self.store_loading {
             self.refresh_discover(false, cx);
         }
+        if section == NavSection::Settings
+            && self.settings_tab == SettingsTab::DefaultApps
+            && self.default_apps.slots.is_empty()
+            && !self.default_apps_loading
+        {
+            self.reload_default_apps(cx);
+        }
+        if section == NavSection::StorageCleaner
+            && self.storage_tab == StorageTab::Analyzer
+            && self.disk_usage.is_none()
+            && !self.disk_usage_loading
+        {
+            let root = self.disk_usage_root.clone();
+            self.scan_disk_usage_path(root, false, cx);
+        }
         cx.notify();
     }
 
@@ -782,6 +855,7 @@ impl VeyraShell {
             }
             ConfirmAction::InstallVeyraUpdate(rel) => self.install_veyra_self_update(*rel, cx),
             ConfirmAction::RunCleanup(target) => self.run_cleanup(target, cx),
+            ConfirmAction::TrashDiskItem { path, .. } => self.trash_disk_item(path, cx),
             ConfirmAction::RemoveArchOrphans => self.remove_arch_orphans(cx),
             ConfirmAction::RemoveUserFont(fam) => self.remove_installed_user_font(*fam, cx),
             ConfirmAction::ApplyGtkFont { family, mono } => {
@@ -837,8 +911,17 @@ impl VeyraShell {
             NavSection::StorageCleaner => {
                 self.reload_cleaner(cx);
                 self.reload_storage_hw(cx);
+                if self.storage_tab == StorageTab::Analyzer {
+                    let root = self.disk_usage_root.clone();
+                    self.scan_disk_usage_path(root, true, cx);
+                }
             }
-            NavSection::Settings => self.reload_sys_control(cx),
+            NavSection::Settings => {
+                self.reload_sys_control(cx);
+                if self.settings_tab == SettingsTab::DefaultApps {
+                    self.reload_default_apps(cx);
+                }
+            }
             NavSection::Monitor => {}
         }
     }
@@ -2483,6 +2566,184 @@ impl VeyraShell {
         .detach();
     }
 
+    pub fn scan_disk_usage_path(
+        &mut self,
+        root: PathBuf,
+        force_rescan: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Cancel any previously running scan immediately
+        self.disk_usage_cancel.store(true, Ordering::Relaxed);
+        self.disk_usage_root = root.clone();
+        self.disk_usage_error = None;
+
+        if !force_rescan
+            && let Some(cached) = self.disk_usage_cache.get(&root).cloned()
+        {
+            self.disk_usage = Some(cached);
+            self.disk_usage_loading = false;
+            self.disk_usage_progress = None;
+            cx.notify();
+            return;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.disk_usage_cancel = cancel.clone();
+        self.disk_usage_loading = true;
+        self.disk_usage_progress = None;
+        self.disk_usage_epoch = self.disk_usage_epoch.wrapping_add(1);
+        let epoch = self.disk_usage_epoch;
+        cx.notify();
+
+        let latest_snap: Arc<Mutex<Option<(DiskUsageReport, usize, usize)>>> =
+            Arc::new(Mutex::new(None));
+        let done_flag = Arc::new(AtomicBool::new(false));
+
+        let snap_writer = latest_snap.clone();
+        let done_writer = done_flag.clone();
+        let scan_root = root.clone();
+
+        // Spawn live progress poller on UI executor
+        let snap_reader = latest_snap.clone();
+        let done_reader = done_flag.clone();
+        cx.spawn(async move |this, cx| {
+            while !done_reader.load(Ordering::Relaxed) {
+                Timer::after(Duration::from_millis(160)).await;
+                let update = snap_reader.lock().unwrap().take();
+                if let Some((report, done_n, total_n)) = update {
+                    let ok = this.update(cx, |shell, cx| {
+                        if shell.disk_usage_epoch != epoch {
+                            return;
+                        }
+                        shell.disk_usage = Some(report);
+                        shell.disk_usage_progress = Some((done_n, total_n));
+                        cx.notify();
+                    });
+                    if ok.is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let out = scan_disk_usage_streaming(&scan_root, cancel, move |rep, done_n, total_n| {
+                        *snap_writer.lock().unwrap() = Some((rep, done_n, total_n));
+                    });
+                    done_writer.store(true, Ordering::Relaxed);
+                    out
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.disk_usage_epoch != epoch {
+                    return;
+                }
+                shell.disk_usage_loading = false;
+                shell.disk_usage_progress = None;
+                match res {
+                    Ok(report) => {
+                        shell.disk_usage_cache.insert(root.clone(), report.clone());
+                        shell.disk_usage_cache.insert(report.root.clone(), report.clone());
+                        shell.disk_usage = Some(report);
+                        shell.disk_usage_error = None;
+                    }
+                    Err(e) => {
+                        shell.disk_usage_error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn trash_disk_item(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.status_message = format!(
+            "Moving {} to Trash…",
+            path.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        );
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { move_path_to_trash(&path) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(msg) => {
+                        shell.status_message = msg;
+                        shell.disk_usage_cache.clear();
+                        let root = shell.disk_usage_root.clone();
+                        shell.scan_disk_usage_path(root, true, cx);
+                        shell.reload_cleaner(cx);
+                    }
+                    Err(e) => {
+                        shell.status_message = format!("{e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reload_default_apps(&mut self, cx: &mut Context<Self>) {
+        self.default_apps_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let snap = cx
+                .background_executor()
+                .spawn(async move { load_default_apps_snapshot() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.default_apps = snap;
+                shell.default_apps_loading = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_default_app(
+        &mut self,
+        category: DefaultAppCategory,
+        desktop_id: String,
+        display_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.expanded_default_cat = None;
+        self.status_message = format!("Setting {} default to {display_name}…", category.label());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_default_app(category, &desktop_id) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(_) => {
+                        shell.status_message =
+                            format!("{} default set to {display_name}", category.label());
+                        shell.reload_default_apps(cx);
+                    }
+                    Err(e) => {
+                        shell.status_message = format!("{e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn mount_partition(&mut self, dev_path: String, cx: &mut Context<Self>) {
         self.status_message = format!("Mounting {dev_path}…");
         cx.notify();
@@ -3291,6 +3552,22 @@ impl VeyraShell {
                 action: CommandAction::OpenSystemSettings,
             },
             PaletteCommand {
+                id: "nav-default-apps".into(),
+                title: "Default Apps".into(),
+                subtitle: "Choose default browser, file manager, PDF, image, media & editor".into(),
+                shortcut: None,
+                icon: IconName::FolderOpen,
+                action: CommandAction::OpenDefaultApps,
+            },
+            PaletteCommand {
+                id: "nav-disk-analyzer".into(),
+                title: "Disk Usage Analyzer".into(),
+                subtitle: "Inspect folder sizes and find large files safely (read-only & Trash)".into(),
+                shortcut: None,
+                icon: IconName::HardDrive,
+                action: CommandAction::OpenDiskAnalyzer,
+            },
+            PaletteCommand {
                 id: "act-theme".into(),
                 title: "Toggle Obsidian Dark / Paper Light".into(),
                 subtitle: "Switch color theme immediately".into(),
@@ -3429,6 +3706,17 @@ impl VeyraShell {
                 self.settings_tab = SettingsTab::System;
                 self.navigate(NavSection::Settings, cx);
                 self.reload_sys_control(cx);
+            }
+            CommandAction::OpenDefaultApps => {
+                self.settings_tab = SettingsTab::DefaultApps;
+                self.navigate(NavSection::Settings, cx);
+                self.reload_default_apps(cx);
+            }
+            CommandAction::OpenDiskAnalyzer => {
+                self.storage_tab = StorageTab::Analyzer;
+                self.navigate(NavSection::StorageCleaner, cx);
+                let root = self.disk_usage_root.clone();
+                self.scan_disk_usage_path(root, false, cx);
             }
             CommandAction::SwitchKeyboardLayout => self.switch_keyboard_layout(cx),
             CommandAction::ToggleWifi => self.toggle_wifi(cx),

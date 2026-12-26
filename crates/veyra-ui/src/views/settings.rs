@@ -1,8 +1,8 @@
 use crate::shell::VeyraShell;
 use crate::state::{ConfirmAction, ConfirmDialog, NavSection, SettingsTab};
 use crate::widgets::{
-    BtnTone, meta_row, section_heading, segment_item, segmented_track, setting_row, status_dot,
-    tag, veyra_brand_icon, veyra_btn, veyra_btn_sm, veyra_input, veyra_toggle,
+    BtnTone, app_icon_view, meta_row, section_heading, segment_item, segmented_track, setting_row,
+    status_dot, tag, veyra_brand_icon, veyra_btn, veyra_btn_sm, veyra_input, veyra_toggle,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
@@ -26,6 +26,7 @@ pub fn render_settings(
         SettingsTab::Typography => render_typography_tab(shell, window, cx).into_any_element(),
         SettingsTab::AppImages => render_appimages_tab(shell, cx).into_any_element(),
         SettingsTab::System => render_system_tab(shell, window, cx).into_any_element(),
+        SettingsTab::DefaultApps => render_default_apps_tab(shell, cx).into_any_element(),
         SettingsTab::About => render_about_tab(shell, window, cx).into_any_element(),
     };
 
@@ -85,6 +86,12 @@ pub fn render_settings(
                                 && !this.veyra_update_checking
                             {
                                 this.check_veyra_self_update(cx);
+                            }
+                            if tab == SettingsTab::DefaultApps
+                                && this.default_apps.slots.is_empty()
+                                && !this.default_apps_loading
+                            {
+                                this.reload_default_apps(cx);
                             }
                             cx.notify();
                         }))
@@ -1300,6 +1307,329 @@ fn render_about_tab(
                     true,
                     &shell.resolved_mono_font,
                     p,
+                )),
+        )
+}
+
+fn render_default_apps_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
+    let p = &shell.palette;
+    let mono = SharedString::from(shell.resolved_mono_font.clone());
+    let snap = &shell.default_apps;
+
+    v_flex()
+        .w_full()
+        .gap(px(22.0))
+        .pb(px(28.0))
+        .child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_end()
+                .gap(px(12.0))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.0))
+                        .child(page_title("Default Apps", p))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child("Choose which application opens links, folders, PDFs, images, media, and code across your desktop."),
+                        ),
+                )
+                .child(
+                    veyra_btn_sm(
+                        "defapps-refresh",
+                        if shell.default_apps_loading {
+                            "Scanning…"
+                        } else {
+                            "Refresh"
+                        },
+                        Some(IconName::RefreshCw),
+                        BtnTone::Subtle,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload_default_apps(cx);
+                    })),
+                ),
+        )
+        .child(if shell.default_apps_loading && snap.slots.is_empty() {
+            div()
+                .w_full()
+                .p(px(24.0))
+                .rounded(px(8.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(p.hairline)
+                .text_sm()
+                .text_color(p.text_muted)
+                .child("Discovering installed desktop applications and XDG MIME defaults…")
+                .into_any_element()
+        } else {
+            let mut card = v_flex()
+                .w_full()
+                .rounded(px(8.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(p.hairline)
+                .overflow_hidden();
+
+            let total = snap.slots.len();
+            for (idx, slot) in snap.slots.iter().enumerate() {
+                let cat = slot.category;
+                let expanded = shell.expanded_default_cat == Some(cat);
+                let is_last = idx + 1 == total;
+                let current_label = slot
+                    .current_name
+                    .clone()
+                    .unwrap_or_else(|| "Not set".to_string());
+                let has_current = slot.current_desktop_id.is_some();
+
+                let mut group = v_flex().w_full().when(!is_last, |el| {
+                    el.border_b_1().border_color(p.hairline)
+                });
+
+                group = group.child(
+                    h_flex()
+                        .id(SharedString::from(format!("defapp-row-{}", cat.id())))
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .justify_between()
+                        .items_center()
+                        .gap(px(16.0))
+                        .cursor_pointer()
+                        .bg(if expanded {
+                            p.bg_hover
+                        } else {
+                            hsla(0., 0., 0., 0.)
+                        })
+                        .hover(|s| s.bg(p.bg_hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.expanded_default_cat = if this.expanded_default_cat == Some(cat) {
+                                None
+                            } else {
+                                Some(cat)
+                            };
+                            cx.notify();
+                        }))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_primary)
+                                        .child(cat.label()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child(cat.description()),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(p.bg_control)
+                                .border_1()
+                                .border_color(if expanded { p.accent } else { p.hairline })
+                                .gap(px(8.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .when(has_current, |el| {
+                                    el.child(app_icon_view(
+                                        slot.current_icon.as_deref(),
+                                        &current_label,
+                                        18.0,
+                                        p,
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if has_current {
+                                            p.text_primary
+                                        } else {
+                                            p.text_muted
+                                        })
+                                        .max_w(px(170.0))
+                                        .truncate()
+                                        .child(current_label),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child(if expanded { "▴" } else { "▾" }),
+                                ),
+                        ),
+                );
+
+                if expanded {
+                    let mut picker = v_flex()
+                        .w_full()
+                        .bg(p.bg_canvas)
+                        .border_t_1()
+                        .border_color(p.hairline)
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .gap(px(3.0));
+
+                    if slot.candidates.is_empty() {
+                        picker = picker.child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(8.0))
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child("No installed applications advertise support for this file type."),
+                        );
+                    } else {
+                        for cand in &slot.candidates {
+                            let is_active =
+                                slot.current_desktop_id.as_deref() == Some(cand.desktop_id.as_str());
+                            let cid = cand.desktop_id.clone();
+                            let cname = cand.name.clone();
+
+                            picker = picker.child(
+                                h_flex()
+                                    .id(SharedString::from(format!(
+                                        "defapp-opt-{}-{}",
+                                        cat.id(),
+                                        cand.desktop_id
+                                    )))
+                                    .w_full()
+                                    .px(px(10.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .justify_between()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .cursor_pointer()
+                                    .bg(if is_active {
+                                        p.accent_wash
+                                    } else {
+                                        hsla(0., 0., 0., 0.)
+                                    })
+                                    .hover(|s| {
+                                        s.bg(if is_active {
+                                            p.accent_wash_hover
+                                        } else {
+                                            p.bg_hover
+                                        })
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !is_active {
+                                            this.apply_default_app(
+                                                cat,
+                                                cid.clone(),
+                                                cname.clone(),
+                                                cx,
+                                            );
+                                        } else {
+                                            this.expanded_default_cat = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(10.0))
+                                            .items_center()
+                                            .child(app_icon_view(
+                                                cand.icon_path.as_deref(),
+                                                &cand.name,
+                                                22.0,
+                                                p,
+                                            ))
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(p.text_primary)
+                                                            .truncate()
+                                                            .child(cand.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(10.5))
+                                                            .font_family(mono.clone())
+                                                            .text_color(p.text_muted)
+                                                            .truncate()
+                                                            .child(cand.desktop_id.clone()),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .flex_shrink_0()
+                                            .child(tag(
+                                                cand.source_label.clone(),
+                                                p.bg_control,
+                                                p.text_muted,
+                                            ))
+                                            .when(is_active, |el| {
+                                                el.child(
+                                                    h_flex()
+                                                        .gap(px(4.0))
+                                                        .items_center()
+                                                        .child(
+                                                            Icon::new(IconName::Check)
+                                                                .size(px(12.0))
+                                                                .text_color(p.accent),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(p.accent)
+                                                                .child("Default"),
+                                                        ),
+                                                )
+                                            }),
+                                    ),
+                            );
+                        }
+                    }
+
+                    group = group.child(picker);
+                }
+
+                card = card.child(group);
+            }
+
+            card.into_any_element()
+        })
+        .child(
+            div()
+                .text_xs()
+                .text_color(p.text_muted)
+                .child(format!(
+                    "Saved per user in {} via xdg-mime. Changes apply immediately with no root privileges required.",
+                    if snap.mimeapps_path.as_os_str().is_empty() {
+                        "~/.config/mimeapps.list".to_string()
+                    } else {
+                        snap.mimeapps_path.display().to_string()
+                    }
                 )),
         )
 }

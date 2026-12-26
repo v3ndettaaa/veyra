@@ -92,7 +92,7 @@ pub fn scan_cleanup_targets(caps: &SystemCapabilities) -> Vec<CleanupTarget> {
         targets.push(CleanupTarget {
             kind: CleanupKind::FlatpakUnused,
             title: "Unused Flatpak Runtimes".to_string(),
-            description: "Remove orphaned Flatpak SDKs and runtimes no longer needed by apps."
+            description: "Safely removes orphaned Flatpak SDKs and runtimes no longer required by any installed app — never touches apps or personal data."
                 .to_string(),
             reclaimable_bytes: 0,
             requires_privilege: false,

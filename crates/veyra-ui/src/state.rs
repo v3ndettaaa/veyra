@@ -1,6 +1,7 @@
 use gpui_kit::actions;
 use gpui_kit::component::IconName;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use veyra_appimage::AppImageItem;
 use veyra_packages::{PackageSource, UpgradeAction, VeyraReleaseInfo};
 use veyra_system::{
@@ -90,16 +91,18 @@ pub enum SettingsTab {
     Typography,
     AppImages,
     System,
+    DefaultApps,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
         Self::AppImages,
         Self::System,
+        Self::DefaultApps,
         Self::About,
     ];
 
@@ -110,7 +113,25 @@ impl SettingsTab {
             Self::Typography => "Typography",
             Self::AppImages => "AppImages",
             Self::System => "System & Input",
+            Self::DefaultApps => "Default Apps",
             Self::About => "About",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageTab {
+    Overview,
+    Analyzer,
+}
+
+impl StorageTab {
+    pub const ALL: [Self; 2] = [Self::Overview, Self::Analyzer];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview & Cleanup",
+            Self::Analyzer => "Disk Analyzer",
         }
     }
 }
@@ -278,6 +299,8 @@ pub enum CommandAction {
     OpenOrganizeAppImages,
     ImportFonts,
     OpenSystemSettings,
+    OpenDefaultApps,
+    OpenDiskAnalyzer,
     SwitchKeyboardLayout,
     ToggleWifi,
     ToggleBluetooth,
@@ -305,6 +328,7 @@ pub enum ConfirmAction {
     ResetFlatpakPermissions { app_id: String, display_name: String },
     InstallVeyraUpdate(Box<VeyraReleaseInfo>),
     RunCleanup(CleanupTarget),
+    TrashDiskItem { path: PathBuf, label: String },
     RemoveArchOrphans,
     RemoveUserFont(Box<FontFamilyInfo>),
     ApplyGtkFont { family: String, mono: bool },

@@ -1,5 +1,7 @@
+pub mod analyzer;
 pub mod cleaner;
 pub mod connectivity;
+pub mod defaults;
 pub mod devices;
 pub mod disks;
 pub mod fonts;
@@ -7,11 +9,20 @@ pub mod monitor;
 pub mod security;
 pub mod services;
 
+pub use analyzer::{
+    DiskUsageEntry, DiskUsageReport, LargeFileEntry, QuickScanRoot, TrashSafety,
+    evaluate_trash_safety, move_path_to_trash, quick_scan_roots, scan_disk_usage,
+    scan_disk_usage_streaming,
+};
 pub use cleaner::{CleanupTarget, execute_cleanup, scan_cleanup_targets};
 pub use connectivity::{
     BluetoothDevice, BluetoothSnapshot, NetworkInterface, NetworkSnapshot, WifiNetwork,
     bluetooth_connect, bluetooth_disconnect, bluetooth_set_power, load_bluetooth_snapshot,
     load_network_snapshot, wifi_connect, wifi_set_enabled,
+};
+pub use defaults::{
+    DefaultAppCategory, DefaultAppSlot, DefaultAppsSnapshot, DesktopAppCandidate,
+    load_default_apps_snapshot, mimeapps_list_path, set_default_app, update_mimeapps_file,
 };
 pub use devices::{
     AudioSink, AudioSnapshot, BatterySnapshot, DevicesSnapshot, DisplayOutput, PowerProfile,

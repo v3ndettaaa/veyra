@@ -1,18 +1,18 @@
 use crate::shell::VeyraShell;
-use crate::state::{ConfirmAction, ConfirmDialog};
+use crate::state::{ConfirmAction, ConfirmDialog, StorageTab};
 use crate::widgets::{
-    BtnTone, hairline_bar, section_heading, status_dot, tag, veyra_btn, veyra_btn_sm,
+    BtnTone, hairline_bar, section_heading, segment_item, segmented_track, status_dot, tag,
+    veyra_btn, veyra_btn_sm,
 };
-use gpui_kit::component::{IconName, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use veyra_core::format_bytes;
-use veyra_system::SnapshotBackend;
+use veyra_system::{DiskUsageReport, SnapshotBackend, quick_scan_roots};
 
 pub fn render_storage(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
     let p = &shell.palette;
-    let mono = SharedString::from(shell.resolved_mono_font.clone());
     let hw = &shell.storage_hw;
 
     let total_reclaimable: u64 = shell
@@ -22,60 +22,117 @@ pub fn render_storage(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
         .sum();
 
     let usb_count = hw.disks.iter().filter(|d| d.is_usb()).count();
+    let is_analyzer = shell.storage_tab == StorageTab::Analyzer;
 
     v_flex()
         .w_full()
         .max_w(px(860.0))
         .mx_auto()
-        .gap(px(28.0))
+        .gap(px(24.0))
+        .pb(px(28.0))
         .child(
-            h_flex()
+            v_flex()
                 .w_full()
                 .pb(px(14.0))
                 .border_b_1()
                 .border_color(p.hairline)
-                .justify_between()
-                .items_end()
+                .gap(px(12.0))
                 .child(
-                    v_flex()
-                        .gap(px(3.0))
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_end()
+                        .gap(px(12.0))
                         .child(
-                            div()
-                                .text_size(px(23.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_primary)
-                                .child("Storage & Clean"),
+                            v_flex()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .text_size(px(23.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.text_primary)
+                                        .child("Storage & Clean"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(rems(0.82))
+                                        .text_color(p.text_muted)
+                                        .child(format!(
+                                            "{} drive(s){} · up to {} reclaimable",
+                                            hw.disks.len(),
+                                            if usb_count > 0 {
+                                                format!(" ({usb_count} removable)")
+                                            } else {
+                                                String::new()
+                                            },
+                                            format_bytes(total_reclaimable)
+                                        )),
+                                ),
                         )
                         .child(
-                            div()
-                                .text_size(rems(0.82))
-                                .text_color(p.text_muted)
-                                .child(format!(
-                                    "{} drive(s){} · up to {} reclaimable",
-                                    hw.disks.len(),
-                                    if usb_count > 0 {
-                                        format!(" ({usb_count} removable)")
-                                    } else {
-                                        String::new()
+                            h_flex()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(segmented_track(p).children(StorageTab::ALL.into_iter().map(
+                                    |tab| {
+                                        segment_item(
+                                            SharedString::from(format!("st-tab-{}", tab.label())),
+                                            tab.label(),
+                                            shell.storage_tab == tab,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.storage_tab = tab;
+                                            if tab == StorageTab::Analyzer
+                                                && this.disk_usage.is_none()
+                                                && !this.disk_usage_loading
+                                            {
+                                                let root = this.disk_usage_root.clone();
+                                                this.scan_disk_usage_path(root, false, cx);
+                                            }
+                                            cx.notify();
+                                        }))
                                     },
-                                    format_bytes(total_reclaimable)
-                                )),
+                                )))
+                                .child(
+                                    veyra_btn(
+                                        "cln-rescan",
+                                        "Rescan",
+                                        Some(IconName::RefreshCw),
+                                        BtnTone::Subtle,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reload_cleaner(cx);
+                                        this.reload_storage_hw(cx);
+                                        if this.storage_tab == StorageTab::Analyzer {
+                                            let root = this.disk_usage_root.clone();
+                                            this.scan_disk_usage_path(root, true, cx);
+                                        }
+                                    })),
+                                ),
                         ),
-                )
-                .child(
-                    veyra_btn(
-                        "cln-rescan",
-                        "Rescan",
-                        Some(IconName::RefreshCw),
-                        BtnTone::Subtle,
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reload_cleaner(cx);
-                        this.reload_storage_hw(cx);
-                    })),
                 ),
         )
+        .child(if is_analyzer {
+            render_disk_analyzer(shell, cx).into_any_element()
+        } else {
+            render_storage_overview(shell, usb_count, cx).into_any_element()
+        })
+}
+
+fn render_storage_overview(
+    shell: &VeyraShell,
+    usb_count: usize,
+    cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
+    let p = &shell.palette;
+    let mono = SharedString::from(shell.resolved_mono_font.clone());
+    let hw = &shell.storage_hw;
+
+    v_flex()
+        .w_full()
+        .gap(px(28.0))
         // Mounted Volumes (capacity overview)
         .child({
             let mut col = v_flex().w_full().child(section_heading("Volumes", p));
@@ -578,7 +635,21 @@ pub fn render_storage(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
         )
         // System Cleaner rows (Lycoris Advanced/Data style!)
         .child({
-            let mut col = v_flex().w_full().child(section_heading("Cleanup", p));
+            let mut col = v_flex()
+                .w_full()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(3.0))
+                        .pb(px(6.0))
+                        .child(section_heading("Safe cleanup", p))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child("Only clears regenerable caches, orphaned packages or Flatpak runtimes, and Trash — never removes personal files or app settings."),
+                        ),
+                );
             for (idx, target) in shell.cleanup_targets.iter().enumerate() {
                 let t_clone = target.clone();
                 col = col.child(
@@ -751,4 +822,774 @@ pub fn render_storage(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
             }
             col
         })
+}
+
+fn render_disk_analyzer(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElement {
+    let p = &shell.palette;
+    let mono = SharedString::from(shell.resolved_mono_font.clone());
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let quick_roots = quick_scan_roots();
+    let current_root = shell.disk_usage_root.clone();
+    let can_go_up = current_root != home && current_root.starts_with(&home);
+    let parent_path = current_root.parent().map(|pp| pp.to_path_buf());
+
+    let palette_slices = [p.accent, p.info, p.success, p.warning, p.danger];
+
+    v_flex()
+        .w_full()
+        .gap(px(18.0))
+        // Quick root bar + show hidden toggle
+        .child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap(px(10.0))
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .flex_wrap()
+                        .children(quick_roots.into_iter().enumerate().map(|(i, qr)| {
+                            let active = current_root == qr.path;
+                            let target = qr.path.clone();
+                            div()
+                                .id(SharedString::from(format!("da-root-{i}")))
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .bg(if active {
+                                    p.accent_wash
+                                } else {
+                                    p.bg_control
+                                })
+                                .border_1()
+                                .border_color(if active { p.accent } else { p.hairline })
+                                .hover(|s| {
+                                    s.bg(if active {
+                                        p.accent_wash_hover
+                                    } else {
+                                        p.bg_hover
+                                    })
+                                })
+                                .text_xs()
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if active { p.accent } else { p.text_secondary })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.scan_disk_usage_path(target.clone(), false, cx);
+                                }))
+                                .child(qr.label)
+                        })),
+                )
+                .child(
+                    veyra_btn_sm(
+                        "da-toggle-hidden",
+                        if shell.disk_usage_show_hidden {
+                            "Showing hidden"
+                        } else {
+                            "Hidden masked"
+                        },
+                        Some(if shell.disk_usage_show_hidden {
+                            IconName::Eye
+                        } else {
+                            IconName::EyeOff
+                        }),
+                        BtnTone::Ghost,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.disk_usage_show_hidden = !this.disk_usage_show_hidden;
+                        cx.notify();
+                    })),
+                ),
+        )
+        // Calm safety guarantee bar
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(9.0))
+                .rounded(px(7.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(p.hairline)
+                .gap(px(9.0))
+                .items_center()
+                .child(Icon::new(IconName::Info).size(px(14.0)).text_color(p.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child("Read-only explorer — system, hidden, config, and core user folders are protected. Eligible user items can only be moved reversibly to Trash."),
+                ),
+        )
+        // Breadcrumb & current directory toolbar
+        .child({
+            let open_cur = current_root.clone();
+            let crumbs = build_breadcrumbs(&current_root, &home);
+            let mut crumb_row = h_flex().flex_1().min_w_0().gap(px(4.0)).items_center().flex_wrap();
+            for (idx, (label, path)) in crumbs.into_iter().enumerate() {
+                if idx > 0 {
+                    crumb_row = crumb_row.child(
+                        div().text_xs().text_color(p.text_muted).child("›"),
+                    );
+                }
+                let is_here = path == current_root;
+                crumb_row = crumb_row.child(
+                    div()
+                        .id(SharedString::from(format!("da-crumb-{idx}")))
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .font_weight(if is_here {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_here {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        })
+                        .when(!is_here, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(p.bg_hover).text_color(p.text_primary))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.scan_disk_usage_path(path.clone(), false, cx);
+                                }))
+                        })
+                        .child(label),
+                );
+            }
+
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap(px(10.0))
+                .child(crumb_row)
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .flex_shrink_0()
+                        .when(shell.disk_usage_loading, |el| {
+                            let lbl = match shell.disk_usage_progress {
+                                Some((done, total)) if total > 0 => {
+                                    format!("Scanning {done}/{total}…")
+                                }
+                                _ => "Scanning…".to_string(),
+                            };
+                            el.child(tag(lbl, p.accent_wash, p.accent))
+                        })
+                        .when(can_go_up && parent_path.is_some(), |el| {
+                            let up = parent_path.clone().unwrap();
+                            el.child(
+                                veyra_btn_sm("da-up", "Up", None, BtnTone::Subtle, p).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.scan_disk_usage_path(up.clone(), false, cx);
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(
+                            veyra_btn_sm(
+                                "da-open-cur",
+                                "Open folder",
+                                Some(IconName::FolderOpen),
+                                BtnTone::Ghost,
+                                p,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_folder(&open_cur, cx);
+                            })),
+                        ),
+                )
+        })
+        // Main analyzer content
+        .child(if let Some(err) = &shell.disk_usage_error {
+            div()
+                .w_full()
+                .p(px(16.0))
+                .rounded(px(8.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(p.hairline)
+                .text_sm()
+                .text_color(p.danger)
+                .child(err.clone())
+                .into_any_element()
+        } else if let Some(report) = &shell.disk_usage {
+            render_disk_usage_report(report, shell.disk_usage_show_hidden, &palette_slices, shell, cx)
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .p(px(28.0))
+                .rounded(px(8.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(p.hairline)
+                .text_sm()
+                .text_color(p.text_muted)
+                .child("Scanning folder sizes on this filesystem (read-only)…")
+                .into_any_element()
+        })
+}
+
+fn render_disk_usage_report(
+    report: &DiskUsageReport,
+    show_hidden: bool,
+    palette_slices: &[Hsla; 5],
+    shell: &VeyraShell,
+    cx: &mut Context<VeyraShell>,
+) -> impl IntoElement {
+    let p = &shell.palette;
+    let mono = SharedString::from(shell.resolved_mono_font.clone());
+
+    let visible_entries: Vec<_> = report
+        .entries
+        .iter()
+        .filter(|e| show_hidden || !e.is_hidden)
+        .collect();
+
+    let visible_total: u64 = visible_entries.iter().map(|e| e.size_bytes).sum();
+
+    // Top 5 breakdown slices + "Other"
+    let top_slices: Vec<_> = visible_entries
+        .iter()
+        .filter(|e| e.size_bytes > 0)
+        .take(5)
+        .collect();
+    let top_sum: u64 = top_slices.iter().map(|e| e.size_bytes).sum();
+    let other_bytes = visible_total.saturating_sub(top_sum);
+
+    let mut seg_bar = h_flex()
+        .w_full()
+        .h(px(10.0))
+        .rounded_full()
+        .bg(p.bg_control)
+        .overflow_hidden()
+        .gap(px(1.5));
+
+    let mut legend = h_flex().w_full().gap(px(14.0)).flex_wrap();
+
+    if visible_total > 0 {
+        for (idx, item) in top_slices.iter().enumerate() {
+            let color = palette_slices[idx % palette_slices.len()];
+            let pct = (item.size_bytes as f64 / visible_total as f64 * 100.0) as f32;
+            if pct >= 0.4 {
+                seg_bar = seg_bar.child(
+                    div()
+                        .h_full()
+                        .bg(color)
+                        .w(relative(pct / 100.0))
+                        .min_w(px(3.0)),
+                );
+            }
+            legend = legend.child(
+                h_flex()
+                    .gap(px(6.0))
+                    .items_center()
+                    .child(status_dot(color))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child(item.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(p.text_muted)
+                            .child(format!("{:.1}%", pct)),
+                    ),
+            );
+        }
+        if other_bytes > 0 {
+            let pct = (other_bytes as f64 / visible_total as f64 * 100.0) as f32;
+            if pct >= 0.4 {
+                seg_bar = seg_bar.child(
+                    div()
+                        .h_full()
+                        .bg(p.text_muted.opacity(0.35))
+                        .w(relative(pct / 100.0))
+                        .min_w(px(3.0)),
+                );
+            }
+            legend = legend.child(
+                h_flex()
+                    .gap(px(6.0))
+                    .items_center()
+                    .child(status_dot(p.text_muted))
+                    .child(div().text_xs().text_color(p.text_muted).child("Other"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(p.text_muted)
+                            .child(format!("{:.1}%", pct)),
+                    ),
+            );
+        }
+    }
+
+    let mut items_card = v_flex()
+        .w_full()
+        .rounded(px(8.0))
+        .bg(p.bg_secondary)
+        .border_1()
+        .border_color(p.hairline)
+        .overflow_hidden();
+
+    let display_limit = 40usize;
+    let slice_len = visible_entries.len().min(display_limit);
+
+    if slice_len == 0 {
+        items_card = items_card.child(
+            div()
+                .p(px(18.0))
+                .text_xs()
+                .text_color(p.text_muted)
+                .child("This folder is empty."),
+        );
+    } else {
+        for (idx, entry) in visible_entries.iter().take(display_limit).enumerate() {
+            let is_last = idx + 1 == slice_len && visible_entries.len() <= display_limit;
+            let bar_pct = if visible_total > 0 {
+                (entry.size_bytes as f64 / visible_total as f64 * 100.0) as f32
+            } else {
+                0.0
+            };
+            let fill = if idx < 5 && entry.size_bytes > 0 {
+                palette_slices[idx]
+            } else {
+                p.accent
+            };
+
+            let drill_path = entry.path.clone();
+            let open_path = if entry.is_dir {
+                entry.path.clone()
+            } else {
+                entry
+                    .path
+                    .parent()
+                    .map(|pp| pp.to_path_buf())
+                    .unwrap_or_else(|| entry.path.clone())
+            };
+            let can_trash = entry.safety.is_allowed() && report.trash_tool_available;
+            let trash_path = entry.path.clone();
+            let trash_name = entry.name.clone();
+            let trash_size = entry.size_bytes;
+
+            let row_main = h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.0))
+                .items_center()
+                .child(
+                    div()
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(if entry.is_dir { fill } else { p.text_muted.opacity(0.5) }),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(5.0))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(if entry.is_dir {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(p.text_primary)
+                                                .truncate()
+                                                .child(if entry.is_dir {
+                                                    format!("{}/", entry.name)
+                                                } else {
+                                                    entry.name.clone()
+                                                }),
+                                        )
+                                        .when(!entry.safety.is_allowed(), |el| {
+                                            el.child(tag("Protected", p.bg_control, p.text_muted))
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(10.0))
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .when(entry.is_dir && entry.item_count > 0, |el| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(p.text_muted)
+                                                    .child(format!(
+                                                        "{} files",
+                                                        format_count(entry.item_count)
+                                                    )),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(mono.clone())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_primary)
+                                                .child(format_bytes(entry.size_bytes)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(44.0))
+                                                .text_right()
+                                                .text_xs()
+                                                .font_family(mono.clone())
+                                                .text_color(p.text_muted)
+                                                .child(format!("{:.1}%", bar_pct)),
+                                        ),
+                                ),
+                        )
+                        .child(hairline_bar(bar_pct, fill, p, 3.0)),
+                );
+
+            items_card = items_card.child(
+                h_flex()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .when(!is_last, |el| el.border_b_1().border_color(p.hairline))
+                    .hover(|s| s.bg(p.bg_hover))
+                    .justify_between()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("da-row-{idx}")))
+                            .flex_1()
+                            .min_w_0()
+                            .when(entry.is_dir, |el| {
+                                el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                                    this.scan_disk_usage_path(drill_path.clone(), false, cx);
+                                }))
+                            })
+                            .child(row_main),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(
+                                veyra_btn_sm(
+                                    SharedString::from(format!("da-open-{idx}")),
+                                    "Open",
+                                    Some(IconName::FolderOpen),
+                                    BtnTone::Ghost,
+                                    p,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_folder(&open_path, cx);
+                                })),
+                            )
+                            .when(can_trash, |el| {
+                                el.child(
+                                    veyra_btn_sm(
+                                        SharedString::from(format!("da-trash-{idx}")),
+                                        "Trash",
+                                        None,
+                                        BtnTone::Subtle,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.request_confirm(
+                                            ConfirmDialog {
+                                                title: format!("Move \"{trash_name}\" to Trash?"),
+                                                message: "Moves this item to your desktop Trash (~/.local/share/Trash) so you can restore it anytime. Nothing is permanently erased.".into(),
+                                                detail: Some(format!(
+                                                    "{} · {}",
+                                                    trash_path.display(),
+                                                    format_bytes(trash_size)
+                                                )),
+                                                confirm_label: "Move to Trash".into(),
+                                                action: ConfirmAction::TrashDiskItem {
+                                                    path: trash_path.clone(),
+                                                    label: trash_name.clone(),
+                                                },
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                                )
+                            }),
+                    ),
+            );
+        }
+
+        if visible_entries.len() > display_limit {
+            items_card = items_card.child(
+                div()
+                    .px(px(14.0))
+                    .py(px(9.0))
+                    .text_xs()
+                    .text_color(p.text_muted)
+                    .child(format!(
+                        "+ {} smaller item(s) not listed",
+                        visible_entries.len() - display_limit
+                    )),
+            );
+        }
+    }
+
+    let visible_large: Vec<_> = report
+        .largest_files
+        .iter()
+        .filter(|f| show_hidden || !f.relative_path.split('/').any(|s| s.starts_with('.')))
+        .collect();
+
+    v_flex()
+        .w_full()
+        .gap(px(22.0))
+        // Summary + segmented bar card
+        .child(
+            v_flex()
+                .w_full()
+                .p(px(16.0))
+                .rounded(px(8.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(p.hairline)
+                .gap(px(12.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_baseline()
+                        .gap(px(12.0))
+                        .child(
+                            h_flex()
+                                .gap(px(10.0))
+                                .items_baseline()
+                                .child(
+                                    div()
+                                        .text_size(px(22.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_family(mono.clone())
+                                        .text_color(p.text_primary)
+                                        .child(format_bytes(visible_total)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child(format!(
+                                            "{} files across {} items",
+                                            format_count(report.scanned_files),
+                                            format_count(visible_entries.len() as u64)
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child("Click any folder to inspect inside"),
+                        ),
+                )
+                .child(seg_bar)
+                .child(legend),
+        )
+        // Folder & item rows
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(section_heading("Folders & items", p))
+                .child(items_card),
+        )
+        // Largest individual files
+        .when(!visible_large.is_empty(), |el| {
+            let mut large_card = v_flex()
+                .w_full()
+                .rounded(px(8.0))
+                .bg(p.bg_secondary)
+                .border_1()
+                .border_color(p.hairline)
+                .overflow_hidden();
+
+            let count = visible_large.len();
+            for (idx, file) in visible_large.iter().enumerate() {
+                let is_last = idx + 1 == count;
+                let parent_open = file
+                    .path
+                    .parent()
+                    .map(|pp| pp.to_path_buf())
+                    .unwrap_or_else(|| report.root.clone());
+                let can_trash = file.safety.is_allowed() && report.trash_tool_available;
+                let t_path = file.path.clone();
+                let t_name = file.name.clone();
+                let t_size = file.size_bytes;
+
+                large_card = large_card.child(
+                    h_flex()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .when(!is_last, |r| r.border_b_1().border_color(p.hairline))
+                        .hover(|s| s.bg(p.bg_hover))
+                        .justify_between()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_primary)
+                                                .truncate()
+                                                .child(file.name.clone()),
+                                        )
+                                        .when(!file.safety.is_allowed(), |r| {
+                                            r.child(tag("Protected", p.bg_control, p.text_muted))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(p.text_muted)
+                                        .truncate()
+                                        .child(file.relative_path.clone()),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_primary)
+                                        .child(format_bytes(file.size_bytes)),
+                                )
+                                .child(
+                                    veyra_btn_sm(
+                                        SharedString::from(format!("da-lf-open-{idx}")),
+                                        "Open",
+                                        Some(IconName::FolderOpen),
+                                        BtnTone::Ghost,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_folder(&parent_open, cx);
+                                    })),
+                                )
+                                .when(can_trash, |r| {
+                                    r.child(
+                                        veyra_btn_sm(
+                                            SharedString::from(format!("da-lf-trash-{idx}")),
+                                            "Trash",
+                                            None,
+                                            BtnTone::Subtle,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.request_confirm(
+                                                ConfirmDialog {
+                                                    title: format!("Move \"{t_name}\" to Trash?"),
+                                                    message: "Moves this file to your desktop Trash (~/.local/share/Trash) so you can restore it anytime. Nothing is permanently erased.".into(),
+                                                    detail: Some(format!(
+                                                        "{} · {}",
+                                                        t_path.display(),
+                                                        format_bytes(t_size)
+                                                    )),
+                                                    confirm_label: "Move to Trash".into(),
+                                                    action: ConfirmAction::TrashDiskItem {
+                                                        path: t_path.clone(),
+                                                        label: t_name.clone(),
+                                                    },
+                                                },
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                }),
+                        ),
+                );
+            }
+
+            el.child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(section_heading("Largest files (≥ 10 MiB)", p))
+                    .child(large_card),
+            )
+        })
+}
+
+fn format_count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, ch) in s.chars().enumerate() {
+        if idx > 0 && (s.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn build_breadcrumbs(current: &Path, home: &Path) -> Vec<(String, PathBuf)> {
+    if let Ok(rel) = current.strip_prefix(home) {
+        let mut out = vec![("~".to_string(), home.to_path_buf())];
+        let mut acc = home.to_path_buf();
+        for comp in rel.components() {
+            acc.push(comp.as_os_str());
+            out.push((comp.as_os_str().to_string_lossy().into_owned(), acc.clone()));
+        }
+        return out;
+    }
+    vec![(current.display().to_string(), current.to_path_buf())]
 }

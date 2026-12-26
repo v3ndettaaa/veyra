@@ -77,9 +77,9 @@ Replace separate AppImage managers completely — compatible out of the box with
 
 ### Complete Linux Control Center
 - **Overview Dashboard** — system identity (including desktop shell detection such as **Hyprland + Serpantinum**), live CPU/RAM/Network sparklines, quick hardware toggles, pending updates badge, and AppImage inbox alerts.
-- **Storage, Drives &amp; Btrfs Snapshots** — mounted volumes with one-click Open, physical drives &amp; removable **USB media mount / unmount / safe eject** (via `udisksctl`, with safety locks preventing unmounting root/boot/home), **Btrfs subvolume &amp; compression detection** (`zstd`, `lzo`, `zlib`) with **Snapper / Timeshift** snapshot integration, plus transparent cleanup for caches, trash, journal logs, and Arch orphans.
+- **Storage, Disk Usage Analyzer &amp; Btrfs Snapshots** — mounted volumes with one-click Open, physical drives &amp; removable **USB media mount / unmount / safe eject** (via `udisksctl`, with safety locks preventing unmounting root/boot/home), **Btrfs subvolume &amp; compression detection** (`zstd`, `lzo`, `zlib`) with **Snapper / Timeshift** snapshot integration, a live **streaming parallel Disk Usage Analyzer** (visual multi-segment breakdown bar, interactive folder drill-down, largest files finder, hard path protection blocking system/hidden/config/core folders, and reversible Trash-only actions), plus transparent cleanup for caches, trash, unused Flatpak runtimes, journal logs, and Arch orphans.
 - **Connectivity &amp; Firewall** — Wi-Fi &amp; NetworkManager interface overview, nearby networks, **Saved Wi-Fi Profiles** (toggle Auto/Manual connect, copy saved password to clipboard, forget network), **Firewall control** (`UFW` &amp; `Firewalld`), listening sockets, and BlueZ Bluetooth devices with battery levels.
-- **System &amp; Input Settings** — live local clock &amp; sync status, **NTP toggle**, **Timezone switcher**, active keyboard layout with live **Hyprland layout switching**, system locale, and **Hostname** management — every privileged change guarded by clear confirmation dialogs.
+- **Default Apps &amp; System Settings** — graphical **Default Apps Manager** (browser, file manager, PDF viewer, image viewer, video/audio player, text/code editor, archive manager, email — saved cleanly via `xdg-mime` / `~/.config/mimeapps.list` with no root required), live local clock &amp; sync status, **NTP toggle**, **Timezone switcher**, active keyboard layout with live **Hyprland layout switching**, system locale, and **Hostname** management — every privileged change guarded by clear confirmation dialogs.
 - **System Monitor &amp; Services** — GPU-accelerated live charts for CPU, Memory, Swap, GPU telemetry, Disk I/O, Network throughput, temperatures, searchable Process Table (`SIGTERM` / `SIGKILL`), `systemd` system/user units, copyable `journalctl` logs, and XDG Autostart management.
 - **Audio, Display &amp; Power** — PipeWire/WirePlumber volume slider &amp; sink switching, mic mute, display brightness slider, monitor details, battery health, and `power-profiles-daemon` switching.
 
@@ -118,7 +118,7 @@ veyra/
 │   ├── veyra-theme      # Obsidian Dark / Paper Light palettes, 8 accents, Fontconfig discovery
 │   ├── veyra-appimage   # Type 1/2 AppImage parser, desktop integration, pure-Rust zsync delta updater
 │   ├── veyra-packages   # Cross-distro PackageProvider, Discover Store, Flatpak permissions & SHA-256 self-updater
-│   ├── veyra-system     # Telemetry, systemd, NetworkManager, BlueZ, PipeWire, Disks/Btrfs, Firewall, Security, Fonts Hub, Cleaner
+│   ├── veyra-system     # Telemetry, systemd, NetworkManager, BlueZ, PipeWire, Disks/Btrfs, Disk Analyzer, Default Apps, Firewall, Fonts Hub, Cleaner
 │   ├── veyra-ui         # GPUI views built on gpui-kit (Sidebar, Ctrl+K Palette, Virtualized Lists, Live Logs Drawer)
 │   └── veyra-app        # Binary entry point, HiDPI brand assets, window lifecycle & keyboard bindings
 └── Cargo.toml
