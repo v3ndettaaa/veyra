@@ -149,13 +149,24 @@ fn xml(s: &str) -> String {
 
 const HEADER: &str = "<!-- Veyra language fonts v1 ";
 fn render(rules: &Rules) -> Result<String> {
+    render_version(rules, false)
+}
+
+// Reproduce the original file exactly when checking ownership before migration.
+fn render_version(rules: &Rules, legacy: bool) -> Result<String> {
+    let header = if legacy {
+        HEADER
+    } else {
+        "<!-- Veyra language fonts v2 "
+    };
     let json = serde_json::to_string(rules)?
         .replace('-', r"\u002d")
         .replace('<', r"\u003c")
         .replace('>', r"\u003e");
-    let mut doc = format!("{HEADER}{json} -->\n<fontconfig>\n");
-    // Match only the first requested family. Once a language has prepended
-    // its chain the global rule must no longer supersede it.
+    let mut doc = format!("{header}{json} -->\n<fontconfig>\n");
+    // Resolve a specific language before a generic default. Replace only the
+    // leading generic so later aliases cannot prepend a competing family.
+    // Keep explicit family requests and any subsequent fallbacks intact.
     let mut ordered: Vec<_> = rules.iter().collect();
     ordered.sort_by_key(|(k, _)| (k.starts_with('*'), std::cmp::Reverse(k.len())));
     for (key, names) in ordered {
@@ -166,12 +177,22 @@ fn render(rules: &Rules) -> Result<String> {
         );
         doc.push_str("  <match target=\"pattern\">\n");
         if lang != "*" {
+            // Fontconfig can append the locale as a weak language even when
+            // the application supplied an explicit language.
+            let qualifier = if legacy { "" } else { " qual=\"first\"" };
             doc.push_str(&format!(
-                "    <test name=\"lang\" compare=\"contains\"><string>{lang}</string></test>\n"
+                "    <test name=\"lang\"{qualifier} compare=\"contains\"><string>{lang}</string></test>\n"
             ));
         }
         doc.push_str(&format!("    <test name=\"family\" qual=\"first\" compare=\"eq\"><string>{role}</string></test>\n"));
-        doc.push_str("    <edit name=\"family\" mode=\"prepend_first\" binding=\"strong\">\n");
+        let mode = if legacy || lang == "*" {
+            "prepend_first"
+        } else {
+            "assign"
+        };
+        doc.push_str(&format!(
+            "    <edit name=\"family\" mode=\"{mode}\" binding=\"strong\">\n"
+        ));
         for name in names {
             ensure!(
                 !name.is_empty()
@@ -193,6 +214,8 @@ fn path() -> Result<PathBuf> {
         .join("fontconfig/conf.d/99-veyra-fonts.conf"))
 }
 
+const ACTIVE: &str = "00-veyra-fonts.conf";
+
 fn read(file: &Path) -> Result<Option<Rules>> {
     match fs::symlink_metadata(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -209,14 +232,20 @@ fn read(file: &Path) -> Result<Option<Rules>> {
             file.display()
         )
     };
+    let legacy = raw.starts_with(HEADER);
+    let prefix = if legacy {
+        HEADER
+    } else {
+        "<!-- Veyra language fonts v2 "
+    };
     let json = raw
         .lines()
         .next()
-        .and_then(|line| line.strip_prefix(HEADER))
+        .and_then(|line| line.strip_prefix(prefix))
         .and_then(|line| line.strip_suffix(" -->"))
         .with_context(conflict)?;
     let rules: Rules = serde_json::from_str(json).with_context(conflict)?;
-    ensure!(raw == render(&rules)?, "{}", conflict());
+    ensure!(raw == render_version(&rules, legacy)?, "{}", conflict());
     Ok(Some(rules))
 }
 
@@ -224,12 +253,20 @@ fn read(file: &Path) -> Result<Option<Rules>> {
 pub struct Saved {
     pub active: Rules,
     pub previous: Option<Rules>,
+    pub needs_upgrade: bool,
 }
 
 impl Saved {
     fn at(file: &Path) -> Result<Self> {
+        let current = read(&file.with_file_name(ACTIVE))?;
+        let old = read(file)?;
+        ensure!(
+            current.is_none() || old.is_none(),
+            "Conflicting Veyra rule files. Review 00-veyra-fonts.conf and 99-veyra-fonts.conf before saving."
+        );
         Ok(Self {
-            active: read(file)?.unwrap_or_default(),
+            needs_upgrade: old.is_some(),
+            active: current.or(old).unwrap_or_default(),
             previous: read(&file.with_extension("conf.bak"))?,
         })
     }
@@ -257,7 +294,7 @@ impl Saved {
             Self::at(file)? == *self,
             "Font settings changed externally. Reload before applying."
         );
-        if self.active == *rules {
+        if self.active == *rules && !self.needs_upgrade {
             return Ok(self.clone());
         }
         let doc = render(rules)?;
@@ -268,11 +305,25 @@ impl Saved {
             tmp.persist(target)?;
             Ok(())
         };
-        write(&file.with_extension("conf.bak"), render(&self.active)?)?;
+        let active = file.with_file_name(ACTIVE);
+        // Keep the existing backup slot across upgrades. Recompiling an
+        // unchanged rule set must not discard the user's previous choices.
+        if self.active != *rules {
+            write(&file.with_extension("conf.bak"), render(&self.active)?)?;
+        }
         if rules.is_empty() {
-            fs::remove_file(file)?;
+            fs::remove_file(if self.needs_upgrade { file } else { &active })?;
+        } else if self.needs_upgrade {
+            let mut tmp = NamedTempFile::new_in(dir)?;
+            tmp.write_all(doc.as_bytes())?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(&active)?;
+            if let Err(err) = fs::remove_file(file) {
+                fs::remove_file(&active)?;
+                return Err(err.into());
+            }
         } else {
-            write(file, doc)?;
+            write(&active, doc)?;
         }
         Self::at(file)
     }
@@ -314,21 +365,106 @@ mod tests {
         let s = Saved::default().save_at(&file, &rules).unwrap();
         assert_eq!(s.active, rules);
         assert!(
-            fs::read_to_string(&file)
+            fs::read_to_string(file.with_file_name(ACTIVE))
                 .unwrap()
                 .contains("A--B &lt;&amp;&gt;")
         );
         assert!(Saved::default().save_at(&file, &rules).is_err());
         let reset = s.save_at(&file, &Rules::new()).unwrap();
-        assert!(!file.exists());
+        assert!(!file.with_file_name(ACTIVE).exists());
         assert_eq!(reset.previous.as_ref(), Some(&rules));
         reset
             .save_at(&file, reset.previous.as_ref().unwrap())
             .unwrap();
-        fs::write(&file, "<fontconfig/>").unwrap();
+        fs::write(file.with_file_name(ACTIVE), "<fontconfig/>").unwrap();
         assert!(Saved::at(&file).is_err());
         assert!(s.save_at(&file, &Rules::new()).is_err());
     }
+    #[test]
+    fn upgrades_legacy_rules_without_losing_the_previous_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("99-veyra-fonts.conf");
+        let rules = Rules::from([("fa:sans-serif".into(), vec!["Vazirmatn".into()])]);
+        let old = render_version(&rules, true).unwrap();
+        fs::write(&file, &old).unwrap();
+        fs::write(
+            file.with_extension("conf.bak"),
+            render_version(&Rules::new(), true).unwrap(),
+        )
+        .unwrap();
+        let saved = Saved::at(&file).unwrap();
+        assert!(saved.needs_upgrade);
+        let upgraded = saved.save_at(&file, &rules).unwrap();
+        assert!(!upgraded.needs_upgrade && !file.exists());
+        assert_eq!(upgraded.active, rules);
+        assert_eq!(upgraded.previous, Some(Rules::new()));
+        assert!(
+            fs::read_to_string(dir.path().join(ACTIVE))
+                .unwrap()
+                .contains("mode=\"assign\"")
+        );
+        upgraded.save_at(&file, &Rules::new()).unwrap();
+        assert!(!dir.path().join(ACTIVE).exists());
+    }
+
+    #[test]
+    fn language_choice_survives_competing_desktop_defaults() {
+        if veyra_core::which("fc-pattern").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("99-veyra-fonts.conf");
+        let rules = Rules::from([
+            ("ar:sans-serif".into(), vec!["Vazirmatn".into()]),
+            ("fa:sans-serif".into(), vec!["Vazirmatn".into()]),
+            ("en:sans-serif".into(), vec!["Google Sans".into()]),
+        ]);
+        fs::write(&file, render_version(&rules, true).unwrap()).unwrap();
+        fs::write(
+            dir.path().join("50-desktop.conf"),
+            r#"<fontconfig>
+          <match target="pattern"><test name="family"><string>sans-serif</string></test>
+          <edit name="family" mode="prepend_first" binding="strong">
+          <string>Google Sans</string><string>Vazirmatn NL</string></edit></match>
+        </fontconfig>"#,
+        )
+        .unwrap();
+        let config = dir.path().join("fonts.conf");
+        fs::write(
+            &config,
+            format!(
+                "<fontconfig><include>{}</include></fontconfig>",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let pattern = |query: &str| {
+            let out = std::process::Command::new("fc-pattern")
+                .env("FONTCONFIG_FILE", &config)
+                .env("FC_LANG", "en")
+                .args(["-c", "-f", "%{family}", query])
+                .output()
+                .unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert!(pattern(":family=sans-serif:lang=fa").starts_with("Google Sans,Vazirmatn NL"));
+        Saved::at(&file).unwrap().save_at(&file, &rules).unwrap();
+        for lang in ["fa", "fa-ir", "ar", "fa:charset=067e"] {
+            assert_eq!(
+                pattern(&format!(":family=sans-serif:lang={lang}")),
+                "Vazirmatn",
+                "lang={lang}"
+            );
+        }
+        assert_eq!(pattern(":family=sans-serif:lang=en"), "Google Sans");
+        assert_eq!(
+            pattern(":family=sans-serif,Another:lang=fa"),
+            "Vazirmatn,Another"
+        );
+        assert_eq!(pattern(":family=Named:lang=fa"), "Named");
+    }
+
     #[test]
     fn live_fontconfig_isolates_languages_roles_and_explicit_names() {
         if veyra_core::which("fc-pattern").is_none() {
@@ -357,16 +493,13 @@ mod tests {
             assert!(o.status.success() && o.stderr.is_empty(), "{:?}", o);
             String::from_utf8(o.stdout).unwrap()
         };
-        assert_eq!(
-            pattern(":family=sans-serif:lang=fa-ir"),
-            "Persian,Backup,sans-serif"
-        );
-        assert_eq!(pattern(":family=sans-serif:lang=ar"), "Arabic,sans-serif");
+        assert_eq!(pattern(":family=sans-serif:lang=fa-ir"), "Persian,Backup");
+        assert_eq!(pattern(":family=sans-serif:lang=ar"), "Arabic");
         assert_eq!(pattern(":family=sans-serif:lang=en"), "Default,sans-serif");
         assert_eq!(pattern("serif:lang=fa"), "serif");
-        assert_eq!(pattern("monospace:lang=fa"), "Code,monospace");
-        assert_eq!(pattern("serif:lang=zh-cn"), "Simplified,serif");
-        assert_eq!(pattern("serif:lang=zh-tw"), "Traditional,serif");
+        assert_eq!(pattern("monospace:lang=fa"), "Code");
+        assert_eq!(pattern("serif:lang=zh-cn"), "Simplified");
+        assert_eq!(pattern("serif:lang=zh-tw"), "Traditional");
         assert_eq!(
             pattern(":family=Named,sans-serif:lang=fa"),
             "Named,sans-serif"

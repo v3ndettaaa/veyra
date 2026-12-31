@@ -393,6 +393,18 @@ pub fn panes(
                 };
                 s.request_confirm(dialog, cx);
             })));
+        } else if e.saved.needs_upgrade {
+            let upgrade = veyra_btn("upgrade-fonts", "Update rules", None, BtnTone::Accent, p);
+            actions = actions.child(upgrade.on_click(cx.listener(|s, _, _, cx| {
+                let dialog = ConfirmDialog {
+                    title: "Update language font rules?".into(),
+                    message: "Give language choices priority over desktop aliases. Your fonts, fallback order and existing backup will stay the same.".into(),
+                    detail: Some("99-veyra-fonts.conf → 00-veyra-fonts.conf".into()),
+                    confirm_label: "Update rules".into(),
+                    action: ConfirmAction::ApplyLanguageFonts,
+                };
+                s.request_confirm(dialog, cx);
+            })));
         } else if e.saved.previous.is_some() {
             actions = actions.child(
                 veyra_btn_sm(
@@ -488,10 +500,12 @@ pub fn panes(
         && !e.current.is_empty()
         && primary != actual
     {
-        content =
-            content.child(div().text_xs().text_color(p.warning).child(
-                "Fontconfig resolved a different family. Check coverage and other font rules.",
-            ));
+        let message = if e.saved.needs_upgrade && !dirty {
+            "An earlier font rule may have priority. Choose Update rules to apply the new matching order."
+        } else {
+            "Fontconfig resolved a different family. Check coverage and other font rules."
+        };
+        content = content.child(div().text_xs().text_color(p.warning).child(message));
     }
     let preview_chain = e
         .draft

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## v2.1.0
+
+**Keep your Persian, Arabic and English fonts separate.** A desktop font rule or a secondary language could take priority over the language an app requested. Veyra now checks the first language and applies your choice before desktop font aliases.
+
+> [!IMPORTANT]
+> **Upgrading from 2.0.0?** Open **Fonts → Defaults → Update rules** and confirm once. Your selected families, fallback order and existing backup stay intact. Restart open apps to pick up the change.
+
+### 🔤 Check your font choices
+
+In **Fonts → Defaults**, select a language and check **Current match**. For example, with Vazirmatn set for Persian and Google Sans for English, these requests should resolve independently.
+
+| Sans-serif request | Expected family |
+| --- | --- |
+| Persian · فارسی | Vazirmatn |
+| Persian with the letter پ | Vazirmatn |
+| English | Google Sans |
+
+Apps need to supply a language and request a generic font family. An app that explicitly requests a named font can still use it.
+
 ## v2.0.0
 
 **A desktop that speaks your languages.** Use different fonts for Persian and Arabic on the same desktop, check what needs attention, and manage print jobs without leaving Veyra.
