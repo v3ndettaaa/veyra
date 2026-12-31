@@ -35,6 +35,8 @@ actions!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavSection {
     Overview,
+    Health,
+    Printers,
     Discover,
     Monitor,
     Services,
@@ -52,6 +54,8 @@ impl NavSection {
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
+            Self::Health => "System Health",
+            Self::Printers => "Printers & Scanners",
             Self::Discover => "Discover",
             Self::Monitor => "Monitor",
             Self::Services => "Services",
@@ -69,6 +73,8 @@ impl NavSection {
     pub fn icon(self) -> IconName {
         match self {
             Self::Overview => IconName::LayoutDashboard,
+            Self::Health => IconName::Heart,
+            Self::Printers => IconName::FileText,
             Self::Discover => IconName::Globe,
             Self::Monitor => IconName::Cpu,
             Self::Services => IconName::SquareTerminal,
@@ -298,6 +304,7 @@ pub enum CommandAction {
     RescanAppImages,
     OpenOrganizeAppImages,
     ImportFonts,
+    LanguageFonts,
     OpenSystemSettings,
     OpenDefaultApps,
     OpenDiskAnalyzer,
@@ -321,6 +328,8 @@ pub struct PaletteCommand {
 #[derive(Clone)]
 pub enum ConfirmAction {
     UninstallAppImage(Box<AppImageItem>),
+    Print(veyra_system::printing::Action),
+    ApplyLanguageFonts,
     CleanDuplicateAppImages,
     RestoreMigrationBackup,
     InstallPackage(UpgradeAction),
@@ -345,7 +354,12 @@ pub enum ConfirmAction {
 impl ConfirmAction {
     pub fn is_destructive(&self) -> bool {
         match self {
-            Self::ApplyGtkFont { .. }
+            Self::Print(action) => matches!(
+                action,
+                veyra_system::printing::Action::Remove(_) | veyra_system::printing::Action::Cancel(_)
+            ),
+            Self::ApplyLanguageFonts
+            | Self::ApplyGtkFont { .. }
             | Self::InstallPackage(_)
             | Self::ResetFlatpakPermissions { .. }
             | Self::InstallVeyraUpdate(_)
@@ -394,16 +408,18 @@ pub enum FontHubTab {
     Installed,
     Google,
     NerdFonts,
+    Defaults,
 }
 
 impl FontHubTab {
-    pub const ALL: [Self; 3] = [Self::Installed, Self::Google, Self::NerdFonts];
+    pub const ALL: [Self; 4] = [Self::Installed, Self::Google, Self::NerdFonts, Self::Defaults];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Installed => "Installed",
             Self::Google => "Google",
-            Self::NerdFonts => "Nerd Fonts",
+            Self::NerdFonts => "Nerd",
+            Self::Defaults => "Defaults",
         }
     }
 }

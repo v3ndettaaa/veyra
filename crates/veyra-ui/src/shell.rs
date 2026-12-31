@@ -85,6 +85,7 @@ pub struct VeyraShell {
 
     // AppImage Hub
     pub appimage_report: ScanReport,
+    pub appimage_inventory_ready: bool,
     pub appimage_filter: AppImageFilter,
     pub selected_appimage_id: Option<String>,
     pub appimage_updates: HashMap<String, UpdateAvailability>,
@@ -166,6 +167,13 @@ pub struct VeyraShell {
     pub google_fonts_loading: bool,
     pub google_fonts_error: Option<String>,
     pub nerd_fonts: Vec<RemoteFontEntry>,
+    pub health: views::health::Doctor,
+    pub printing: views::printing::Panel,
+    pub printer_name: Entity<InputState>,
+    pub printer_address: Entity<InputState>,
+    pub printer_model: Entity<InputState>,
+    pub language_fonts: views::language_fonts::Editor,
+    pub language_search: Entity<InputState>,
     pub font_hub_tab: FontHubTab,
     pub installed_font_filter: InstalledFontFilter,
     pub google_font_category: GoogleFontCategory,
@@ -279,6 +287,10 @@ impl VeyraShell {
             st.set_value(initial_hostname, window, cx);
             st
         });
+        let printer_name = cx.new(|cx| InputState::new(window, cx).placeholder("Queue name"));
+        let printer_address = cx.new(|cx| InputState::new(window, cx).placeholder("IP address or ipp://host/ipp/print"));
+        let printer_model = cx.new(|cx| InputState::new(window, cx).placeholder("Model (default: everywhere)"));
+        let language_search = cx.new(|cx| InputState::new(window, cx).placeholder("Find language or code…"));
         let font_hub_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search fonts…")
         });
@@ -382,6 +394,10 @@ impl VeyraShell {
             &pkg_search,
             &proc_search,
             &service_search,
+            &printer_name,
+            &printer_address,
+            &printer_model,
+            &language_search,
             &font_search,
             &font_preview_input,
             &hostname_input,
@@ -462,6 +478,8 @@ impl VeyraShell {
             "appimages" => NavSection::AppImages,
             "applications" | "apps" => NavSection::Applications,
             "fonts" => NavSection::Fonts,
+            "health" | "doctor" => NavSection::Health,
+            "printers" => NavSection::Printers,
             "updates" => NavSection::Updates,
             "monitor" => NavSection::Monitor,
             "services" => NavSection::Services,
@@ -507,6 +525,7 @@ impl VeyraShell {
             .to_lowercase()
             .as_str()
         {
+            "defaults" => FontHubTab::Defaults,
             "google" => FontHubTab::Google,
             "nerd" | "nerdfonts" => FontHubTab::NerdFonts,
             _ => FontHubTab::Installed,
@@ -575,6 +594,7 @@ impl VeyraShell {
             history: TelemetryHistory::default(),
             proc_sort: ProcessSort::Cpu,
             appimage_report: ScanReport::default(),
+            appimage_inventory_ready: false,
             appimage_filter: AppImageFilter::All,
             selected_appimage_id: None,
             appimage_updates: HashMap::new(),
@@ -644,6 +664,13 @@ impl VeyraShell {
             google_fonts_loading: false,
             google_fonts_error: None,
             nerd_fonts: nerd_fonts_catalog(),
+            health: Default::default(),
+            printing: Default::default(),
+            printer_name,
+            printer_address,
+            printer_model,
+            language_fonts: Default::default(),
+            language_search,
             font_hub_tab: initial_font_tab,
             installed_font_filter: InstalledFontFilter::All,
             google_font_category: initial_google_cat,
@@ -706,6 +733,12 @@ impl VeyraShell {
             _subscriptions: subs,
         };
 
+        if initial_font_tab == FontHubTab::Defaults {
+            shell.load_language_fonts(cx);
+        }
+        if matches!(initial_section, NavSection::Health | NavSection::Printers) {
+            shell.refresh_active(cx);
+        }
         shell.start_telemetry_loop(cx);
         shell.rescan_appimages(cx);
         shell.reload_packages(cx);
@@ -779,6 +812,9 @@ impl VeyraShell {
     pub fn navigate(&mut self, section: NavSection, cx: &mut Context<Self>) {
         self.active_section = section;
         self.command_palette_open = false;
+        if matches!(section, NavSection::Health | NavSection::Printers) {
+            self.refresh_active(cx);
+        }
         if section == NavSection::Fonts {
             if self.font_inventory.families.is_empty() {
                 self.reload_fonts(cx);
@@ -846,6 +882,8 @@ impl VeyraShell {
         };
         match dialog.action {
             ConfirmAction::UninstallAppImage(item) => self.uninstall_appimage(*item, cx),
+            ConfirmAction::Print(action) => self.update_printers(Some(action), cx),
+            ConfirmAction::ApplyLanguageFonts => self.apply_language_fonts(cx),
             ConfirmAction::CleanDuplicateAppImages => self.clean_duplicate_appimages(cx),
             ConfirmAction::RestoreMigrationBackup => self.restore_migration_backup(cx),
             ConfirmAction::InstallPackage(act) => self.run_upgrade_action(act, cx),
@@ -903,6 +941,8 @@ impl VeyraShell {
             NavSection::Discover => self.refresh_discover(true, cx),
             NavSection::AppImages => self.rescan_appimages(cx),
             NavSection::Applications => self.reload_packages(cx),
+            NavSection::Health => self.scan_health(cx),
+            NavSection::Printers => self.update_printers(None, cx),
             NavSection::Fonts => self.refresh_fonts_tab(cx),
             NavSection::Updates => self.trigger_check_updates(cx),
             NavSection::Services => self.reload_services(cx),
@@ -1033,6 +1073,7 @@ impl VeyraShell {
                     .collect();
 
                 shell.appimage_report = report;
+                shell.appimage_inventory_ready = true;
                 shell.organize_plan = plan;
                 shell.latest_migration_backup = latest_bak;
                 if shell.auto_open_organize_once {
@@ -3024,6 +3065,7 @@ impl VeyraShell {
 
     pub fn refresh_fonts_tab(&mut self, cx: &mut Context<Self>) {
         match self.font_hub_tab {
+            FontHubTab::Defaults => self.load_language_fonts(cx),
             FontHubTab::Installed => {
                 self.status_message = "Rebuilding Fontconfig cache…".into();
                 cx.notify();
@@ -3046,6 +3088,7 @@ impl VeyraShell {
     pub fn set_font_hub_tab(&mut self, tab: FontHubTab, cx: &mut Context<Self>) {
         self.font_hub_tab = tab;
         match tab {
+            FontHubTab::Defaults => self.load_language_fonts(cx),
             FontHubTab::Installed => {
                 if self.font_inventory.families.is_empty() {
                     self.reload_fonts(cx);
@@ -3480,6 +3523,30 @@ impl VeyraShell {
                 action: CommandAction::Navigate(NavSection::Applications),
             },
             PaletteCommand {
+                id: "nav-health".into(),
+                title: "System Health".into(),
+                subtitle: "Veyra Doctor · Scan for system issues".into(),
+                shortcut: None,
+                icon: NavSection::Health.icon(),
+                action: CommandAction::Navigate(NavSection::Health),
+            },
+            PaletteCommand {
+                id: "nav-printers".into(),
+                title: "Printers & Scanners".into(),
+                subtitle: "CUPS queues, jobs, IPP printers and SANE scans".into(),
+                shortcut: None,
+                icon: NavSection::Printers.icon(),
+                action: CommandAction::Navigate(NavSection::Printers),
+            },
+            PaletteCommand {
+                id: "language-fonts".into(),
+                title: "Language fonts".into(),
+                subtitle: "Fontconfig defaults, language overrides and fallback order".into(),
+                shortcut: None,
+                icon: IconName::ALargeSmall,
+                action: CommandAction::LanguageFonts,
+            },
+            PaletteCommand {
                 id: "nav-fonts".into(),
                 title: "Go to Fonts".into(),
                 subtitle: "Preview, import & download Google Fonts and Nerd Fonts".into(),
@@ -3698,6 +3765,10 @@ impl VeyraShell {
                 self.navigate(NavSection::AppImages, cx);
                 self.open_organize_modal(cx);
             }
+            CommandAction::LanguageFonts => {
+                self.navigate(NavSection::Fonts, cx);
+                self.set_font_hub_tab(FontHubTab::Defaults, cx);
+            }
             CommandAction::ImportFonts => {
                 self.navigate(NavSection::Fonts, cx);
                 self.import_local_fonts(cx);
@@ -3800,7 +3871,10 @@ impl VeyraShell {
                                             .text_size(px(13.0))
                                             .text_color(p.text_secondary)
                                             .truncate()
-                                            .child(self.active_section.title()),
+                                            .child(match self.active_section {
+                                                NavSection::Printers => "Printers",
+                                                section => section.title(),
+                                            }),
                                     )
                                     .into_any_element()
                             }),
@@ -4047,6 +4121,7 @@ impl VeyraShell {
                     .id("nav-scroll")
                     // Top primary items (just like Lycoris Inbox / Search)
                     .child(nav_row(NavSection::Overview, None, cx))
+                    .child(nav_row(NavSection::Health, self.health.issue_count(), cx))
                     .child(nav_row(NavSection::Updates, upd_count, cx))
                     // Software group
                     .when(!collapsed, |el| el.child(group_label("Software")))
@@ -4062,7 +4137,8 @@ impl VeyraShell {
                     // Hardware group
                     .when(!collapsed, |el| el.child(group_label("Hardware")))
                     .child(nav_row(NavSection::Connectivity, None, cx))
-                    .child(nav_row(NavSection::DevicesPower, None, cx)),
+                    .child(nav_row(NavSection::DevicesPower, None, cx))
+                    .child(nav_row(NavSection::Printers, None, cx)),
             )
             // Bottom Settings + quiet user/distro line (exact Lycoris bottom chrome)
             .child(
@@ -4979,7 +5055,9 @@ impl VeyraShell {
                                         .text_xs()
                                         .font_family(mono)
                                         .text_color(p.text_muted)
-                                        .truncate()
+                                        .max_h(px(160.))
+                                        .overflow_y_scrollbar()
+                                        .id("confirm-details")
                                         .child(det),
                                 )
                             }),
@@ -5100,6 +5178,8 @@ impl Render for VeyraShell {
             NavSection::Applications => {
                 views::packages::render_applications(self, window, cx).into_any_element()
             }
+            NavSection::Health => views::health::render(self, cx).into_any_element(),
+            NavSection::Printers => views::printing::render(self, window, cx).into_any_element(),
             NavSection::Fonts => views::fonts::render_fonts(self, window, cx).into_any_element(),
             NavSection::Updates => views::packages::render_updates(self, cx).into_any_element(),
             NavSection::Monitor => {

@@ -5,7 +5,11 @@ pub mod defaults;
 pub mod devices;
 pub mod disks;
 pub mod fonts;
+pub mod health;
+pub mod language_fonts;
 pub mod monitor;
+pub mod printing;
+mod probe;
 pub mod security;
 pub mod services;
 

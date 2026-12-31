@@ -56,6 +56,8 @@ Managing a modern Linux desktop usually means juggling a dozen disconnected tool
 
 ## Features
 
+[Release notes](CHANGELOG.md) · [Download the latest release](https://github.com/v3ndettaaa/veyra/releases/latest)
+
 ### Discover App Store &amp; Unified Software Management
 - **Multi-Source App Store (Discover)** — browse and search across **Official distribution repositories** (`pacman`, `apt`, `dnf`, `zypper`), **AUR** (via AUR RPC v5 with non-interactive `paru`/`yay` + Polkit elevation), and **Flathub** (live v2 catalog with cached app icons, Verified publisher badges, categories, and popularity stats).
 - **Clear Source Attribution &amp; Flatpak Sandbox Permissions** — inspect every installed app and package by origin, version, size, and install reason, plus toggle per-user **Flatpak sandbox permissions** directly inside Veyra (Network, Wayland, X11, PipeWire/Audio, GPU, Devices, Bluetooth, Home/Host/Downloads/Documents/Pictures folders, extra paths, and one-click `Reset defaults` via `flatpak override --user`).
@@ -69,13 +71,30 @@ Replace separate AppImage managers completely — compatible out of the box with
 - **Native Desktop Integration** — extracts `.desktop` entries and crisp SVG/PNG icons safely via `unsquashfs`, integrates into your launcher, and performs clean uninstalls.
 - **Per-App Launch Inspector** — configure custom CLI flags (e.g. `--ozone-platform=wayland`, `--no-sandbox`), environment variables, `--appimage-extract-and-run`, optional Bubblewrap/Firejail sandboxing, custom update URLs, and pins.
 
-### Fonts Hub (Installed, Google Fonts &amp; Nerd Fonts)
+### Fonts Hub (Installed, Google Fonts, Nerd Fonts &amp; Defaults)
 - **Virtualized High-Speed Library** — smoothly browse hundreds of installed Fontconfig families, toggle or remove user fonts, and import local `.ttf`, `.otf`, `.zip`, or `.tar.xz` font archives.
 - **Live Google Fonts Pre-Install Preview** — explore 1,900+ Google Fonts across Sans, Serif, Monospace, Display, and Persian/Arabic categories, rendering real live specimens (**Latin, فارسی, Code, Glyphs**, or custom text at any size) *before* installing.
 - **Nerd Fonts Installer** — one-click download and installation of popular patched developer Nerd Fonts directly into `~/.local/share/fonts`.
 - **Non-Destructive System Safety** — never touches your custom Fontconfig rules; optional GTK font application uses an explicit confirmation dialog.
 
+#### Per-language fonts
+
+Open **Fonts → Defaults** or search for **Language fonts** with `Ctrl+K`. Choose **System defaults** for generic families and emoji, or search for a language by name or Fontconfig code. Choose Sans serif, Serif or Monospace. **Use** puts a family first, **Fallback** appends another and **Up** changes the order. The list uses installed Fontconfig language coverage and spacing information. Install missing families from the other Fonts tabs and return to Defaults.
+
+Try custom text and inspect the mixed-language preview. **Current match** shows the live `fc-match` result. **Apply changes** lists all pending edits across languages before saving. For example, to check Persian and Arabic independently after applying, run
+
+```bash
+fc-match ':family=sans-serif:lang=fa'
+fc-match ':family=sans-serif:lang=ar'
+```
+
+These rules affect applications using Fontconfig generic families. Applications must supply language information to distinguish shared scripts such as Persian and Arabic. Explicit fonts, application-specific rendering and other rules can affect results. Restart open apps after changes.
+
+Veyra writes only `99-veyra-fonts.conf` and its previous version (`.conf.bak`) under `$XDG_CONFIG_HOME/fontconfig/conf.d` (usually `~/.config/fontconfig/conf.d`). It refuses to overwrite manual edits. **Restore previous** stages the last version for review. Remove each family from a role to inherit its defaults again, or use **Reset all rules** and apply before uninstalling to remove all active Veyra overrides. The optional distribution package `iso-codes` provides extra language names.
+
 ### Complete Linux Control Center
+- **System Health** — Veyra Doctor runs read-only checks when opened. Review service failures, boot events, package database findings, storage, memory, temperature, battery capacity, network, audio, firewall, language font coverage, print queues and application launchers. Missing tools and inaccessible services appear as unavailable. Cache and duplicate AppImage summaries use the latest inventory. **Review** opens the relevant page. Use **Scan again** after a change.
+- **Printers & Scanners** — inspect CUPS queues and jobs, add an IPP printer by address, choose a default, print a test page, manage jobs and edit supported driver options. **Discover** queries CUPS and SANE for devices. **Scan to PNG** saves one page with the scanner defaults in Pictures. Uses GNU `timeout`, CUPS client tools and optional `scanimage` (SANE). Administrative actions require permission on the configured CUPS server. For USB printers, use an installed model from `lpinfo -m` or the IPP address provided by `ipp-usb`. Supply levels and available options depend on the driver.
 - **Overview Dashboard** — system identity (including desktop shell detection such as **Hyprland + Serpantinum**), live CPU/RAM/Network sparklines, quick hardware toggles, pending updates badge, and AppImage inbox alerts.
 - **Storage, Disk Usage Analyzer &amp; Btrfs Snapshots** — mounted volumes with one-click Open, physical drives &amp; removable **USB media mount / unmount / safe eject** (via `udisksctl`, with safety locks preventing unmounting root/boot/home), **Btrfs subvolume &amp; compression detection** (`zstd`, `lzo`, `zlib`) with **Snapper / Timeshift** snapshot integration, a live **streaming parallel Disk Usage Analyzer** (visual multi-segment breakdown bar, interactive folder drill-down, largest files finder, hard path protection blocking system/hidden/config/core folders, and reversible Trash-only actions), plus transparent cleanup for caches, trash, unused Flatpak runtimes, journal logs, and Arch orphans.
 - **Connectivity &amp; Firewall** — Wi-Fi &amp; NetworkManager interface overview, nearby networks, **Saved Wi-Fi Profiles** (toggle Auto/Manual connect, copy saved password to clipboard, forget network), **Firewall control** (`UFW` &amp; `Firewalld`), listening sockets, and BlueZ Bluetooth devices with battery levels.

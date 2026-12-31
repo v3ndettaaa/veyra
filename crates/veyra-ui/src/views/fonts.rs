@@ -29,6 +29,7 @@ pub fn render_fonts(
     let query = shell.font_hub_search.read(cx).value().trim().to_lowercase();
 
     let (left_filters, left_list, left_footer, right_detail) = match shell.font_hub_tab {
+        FontHubTab::Defaults => super::language_fonts::panes(shell, &query, window, cx),
         FontHubTab::Installed => build_installed_panes(shell, &query, list_width, window, cx),
         FontHubTab::Google => build_google_panes(shell, &query, window, cx),
         FontHubTab::NerdFonts => build_nerd_panes(shell, &query, window, cx),
@@ -47,7 +48,7 @@ pub fn render_fonts(
                 .bg(p.bg_secondary)
                 .border_r_1()
                 .border_color(p.hairline)
-                // Row 1: Search + Import + Refresh, Row 2: 3-tab segmented switcher
+                // Row 1: Search + Import + Refresh, Row 2: segmented switcher
                 .child(
                     v_flex()
                         .w_full()
@@ -64,7 +65,11 @@ pub fn render_fonts(
                                 .items_center()
                                 .child(div().flex_1().min_w_0().child(veyra_input(
                                     "font-hub-search",
-                                    &shell.font_hub_search,
+                                    if shell.font_hub_tab == FontHubTab::Defaults {
+                                        &shell.language_search
+                                    } else {
+                                        &shell.font_hub_search
+                                    },
                                     Some(IconName::Search),
                                     window,
                                     cx,
@@ -86,7 +91,7 @@ pub fn render_fonts(
                                     veyra_icon_btn(
                                         "font-refresh-btn",
                                         IconName::RefreshCw,
-                                        "Refresh fonts & rebuild cache",
+                                        "Refresh fonts",
                                         false,
                                         p,
                                     )
@@ -104,7 +109,8 @@ pub fn render_fonts(
                                         shell.font_hub_tab == tab,
                                         p,
                                     )
-                                    .px(px(6.0))
+                                    .px(px(2.0))
+                                    .text_xs()
                                     .flex_1()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_font_hub_tab(tab, cx);

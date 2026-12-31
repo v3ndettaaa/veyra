@@ -243,7 +243,7 @@ fn load_displays() -> Vec<DisplayOutput> {
     Vec::new()
 }
 
-fn read_battery_snapshot() -> BatterySnapshot {
+pub(crate) fn read_battery_snapshot() -> BatterySnapshot {
     let ps = Path::new("/sys/class/power_supply");
     let Ok(entries) = fs::read_dir(ps) else {
         return BatterySnapshot::default();
