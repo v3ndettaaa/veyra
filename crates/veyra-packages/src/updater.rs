@@ -229,6 +229,7 @@ where
         bail!("Release {} is missing SHA256SUMS.txt for verification", release.tag);
     };
 
+    veyra_core::config::ensure_unmanaged(target_exe)?;
     let target_dir = target_exe
         .parent()
         .context("resolving target binary directory")?;
@@ -237,8 +238,7 @@ where
 
     // Stage beside target_exe on the same filesystem so final rename is atomic!
     let stage_dir = target_dir.join(format!(".veyra-update-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&stage_dir);
-    fs::create_dir_all(&stage_dir)?;
+    fs::create_dir(&stage_dir)?;
 
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
@@ -310,7 +310,7 @@ where
     }
 
     let extracted_bin = stage_dir.join("veyra");
-    if !extracted_bin.is_file() {
+    if !extracted_bin.symlink_metadata().is_ok_and(|m| m.is_file()) {
         bail!("Extracted archive does not contain a veyra binary");
     }
     let mut magic = [0u8; 4];
@@ -333,10 +333,14 @@ where
         && let Some(data_dir) = dirs::data_local_dir()
     {
         let icon_dest = data_dir.join("icons/hicolor/scalable/apps/dev.veyra.ControlCenter.svg");
-        if let Some(parent) = icon_dest.parent() {
-            let _ = fs::create_dir_all(parent);
+        if veyra_core::config::managed_path(&icon_dest) {
+            on_log("Keeping the externally managed Veyra icon.".into());
+        } else {
+            if let Some(parent) = icon_dest.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(&extracted_icon, &icon_dest);
         }
-        let _ = fs::copy(&extracted_icon, &icon_dest);
     }
 
     on_log(format!(
@@ -344,16 +348,8 @@ where
         release.tag,
         target_exe.display()
     ));
-    let staged_target = target_dir.join(".veyra.new");
-    fs::copy(&extracted_bin, &staged_target)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&staged_target)?.permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&staged_target, perms)?;
-    }
-    fs::rename(&staged_target, target_exe)
+    veyra_core::config::ensure_unmanaged(target_exe)?;
+    fs::rename(&extracted_bin, target_exe)
         .with_context(|| format!("replacing {}", target_exe.display()))?;
 
     on_log(format!(

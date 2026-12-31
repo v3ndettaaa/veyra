@@ -111,6 +111,9 @@ pub fn evaluate_trash_safety(path: &Path, home: &Path) -> TrashSafety {
     let Ok(canon_path) = fs::canonicalize(path) else {
         return TrashSafety::Protected("Path cannot be verified".into());
     };
+    if canon_path != path && veyra_core::config::managed_path(path) {
+        return TrashSafety::Protected("Linked or version-controlled path".into());
+    }
     evaluate_trash_safety_canonical(&canon_path, &canon_home)
 }
 
@@ -139,6 +142,15 @@ fn evaluate_trash_safety_canonical(canon_path: &Path, canon_home: &Path) -> Tras
     // (protects .config, .local, .ssh, .gnupg, .var, .zen, .mozilla, .cargo, .git, etc.)
     if let Some(hidden) = components.iter().find(|c| c.starts_with('.')) {
         return TrashSafety::Protected(format!("Protected hidden / config path ({hidden})"));
+    }
+
+    if components
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case("dotfiles"))
+        || dirs::config_dir().is_some_and(|root| canon_path.starts_with(root))
+        || veyra_core::config::managed_path(canon_path)
+    {
+        return TrashSafety::Protected("Managed settings or dotfiles".into());
     }
 
     // Protect managed AppImage folders and anything inside them (use AppImages Hub instead)
@@ -584,6 +596,15 @@ mod tests {
         assert!(!evaluate_trash_safety(&ssh, home).is_allowed());
         assert!(!evaluate_trash_safety(&apps, home).is_allowed());
         assert!(!evaluate_trash_safety(&downloads, home).is_allowed());
+
+        let repo = home.join("Projects/desktop");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        fs::write(repo.join("hyprland.lua"), "").unwrap();
+        assert!(!evaluate_trash_safety(&repo.join("hyprland.lua"), home).is_allowed());
+        let linked = cfg.join("linked.lua");
+        std::os::unix::fs::symlink(&iso, &linked).unwrap();
+        assert!(!evaluate_trash_safety(&linked, home).is_allowed());
 
         // Specific user items inside Downloads ARE allowed (reversible Trash only)
         assert!(evaluate_trash_safety(&iso, home).is_allowed());

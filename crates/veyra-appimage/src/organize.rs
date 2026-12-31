@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use veyra_core::{AppImageConfig, VeyraConfig, format_bytes};
+use veyra_core::{AppImageConfig, VeyraConfig, config::ensure_unmanaged, format_bytes};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MigrationCandidate {
@@ -186,6 +186,9 @@ pub fn build_organize_plan(report: &ScanReport) -> OrganizePlan {
         let Some(desktop_path) = &item.desktop_file else {
             continue;
         };
+        if veyra_core::config::managed_path(desktop_path) {
+            continue;
+        }
         let Ok(raw) = fs::read_to_string(desktop_path) else {
             continue;
         };
@@ -431,10 +434,16 @@ pub fn migrate_launchers_with_backup<F>(
 where
     F: FnMut(String),
 {
+    ensure_unmanaged(store_path)?;
+    ensure_unmanaged(backups_root)?;
+    for cand in candidates {
+        ensure_unmanaged(&cand.desktop_path)?;
+    }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let created_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let backup_dir = backups_root.join(&stamp);
-    fs::create_dir_all(&backup_dir)
+    fs::create_dir_all(backups_root)?;
+    fs::create_dir(&backup_dir)
         .with_context(|| format!("creating backup dir {}", backup_dir.display()))?;
 
     let mut manifest = MigrationBackupManifest {
@@ -586,6 +595,13 @@ pub fn restore_backup_from_dir(backup_dir: &Path, store_path: &Path) -> Result<u
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let manifest: MigrationBackupManifest = serde_json::from_str(&raw)?;
 
+    ensure_unmanaged(backup_dir)?;
+    if manifest.store_backup_filename.is_some() {
+        ensure_unmanaged(store_path)?;
+    }
+    for entry in &manifest.entries {
+        ensure_unmanaged(&entry.original_path)?;
+    }
     let mut restored = 0usize;
     for entry in &manifest.entries {
         let src = backup_dir.join(&entry.backup_filename);
@@ -864,6 +880,15 @@ Exec=/home/v3/Applications/AppManager uninstall "/home/v3/Applications/veditor"
         // Verify latest backup discovery & byte-for-byte restore!
         let found = latest_migration_backup_in(&backups_root).unwrap();
         assert_eq!(found.launcher_count, 1);
+        // A dotfile manager may take ownership between migration and restore.
+        let external = tmp.path().join("linked.desktop");
+        fs::rename(&desktop_path, &external).unwrap();
+        std::os::unix::fs::symlink(&external, &desktop_path).unwrap();
+        assert!(restore_backup_from_dir(&bak_dir, &store_path).is_err());
+        assert_eq!(fs::read_to_string(&external).unwrap(), migrated_text);
+        assert!(bak_dir.exists());
+        fs::remove_file(&desktop_path).unwrap();
+        fs::rename(&external, &desktop_path).unwrap();
         let restored_count = restore_backup_from_dir(&bak_dir, &store_path).unwrap();
         assert_eq!(restored_count, 1);
         assert_eq!(fs::read_to_string(&desktop_path).unwrap(), original);

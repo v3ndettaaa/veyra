@@ -1,5 +1,8 @@
 //! Live display topology. Never generate compositor configuration or restart a shell.
-use crate::probe::probe;
+use crate::{
+    hyprland::{self, Provider},
+    probe::probe,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -100,6 +103,7 @@ impl Output {
     }
     fn same(&self, b: &Self) -> bool {
         self.name == b.name
+            && self.locked == b.locked
             && self.model == b.model
             && self.mode.w == b.mode.w
             && self.mode.h == b.mode.h
@@ -252,7 +256,7 @@ impl Layout {
         self.check()?;
         next.check()?;
         ensure!(
-            !self.locked() && !self.overlap() && !next.overlap(),
+            !self.locked() && !next.locked() && !self.overlap() && !next.overlap(),
             "Separate the displays before applying"
         );
         ensure!(
@@ -322,7 +326,13 @@ fn json_layout(text: &str, backend: Backend) -> Result<Layout> {
                         .as_str()
                         .is_some_and(|v| v.contains("30"))
                     || m["vrr"] == true
-                    || m["hdr"] == true,
+                    || m["hdr"] == true
+                    || m["colorManagementPreset"]
+                        .as_str()
+                        .is_some_and(|s| !matches!(s, "" | "srgb" | "auto"))
+                    || ["sdrBrightness", "sdrSaturation"]
+                        .iter()
+                        .any(|key| m[key].as_f64().is_some_and(|v| v != 1.0)),
             )
         } else {
             let mut current = None;
@@ -465,7 +475,30 @@ pub fn scan() -> Result<Layout> {
     }
     Ok(l)
 }
+fn lua_monitor_rules(layout: &Layout, from: &Layout) -> Result<String> {
+    // Only validated connector names and numeric fields enter the generated Lua.
+    layout.check()?;
+    let mut rules = Vec::new();
+    for o in &layout.screens {
+        if !from.screens.iter().any(|v| v.same(o)) {
+            rules.push(format!(
+                r#"hl.monitor({{ output = "{}", mode = "{}x{}@{:.3}", position = "{}x{}", scale = {}, transform = {} }})"#,
+                o.name, o.mode.w, o.mode.h, o.mode.mhz as f64 / 1000., o.x, o.y, o.scale, o.rotation,
+            ));
+        }
+    }
+    Ok(rules.join(" "))
+}
+
 fn apply(layout: &Layout, from: &Layout) -> Result<()> {
+    if layout.backend == Backend::Hyprland && hyprland::provider() == Some(Provider::Lua) {
+        let rules = lua_monitor_rules(layout, from)?;
+        if !rules.is_empty() {
+            let response = probe("hyprctl", &["eval", &rules], "4")?;
+            ensure!(response.trim() == "ok", "Hyprland: {response}");
+        }
+        return Ok(());
+    }
     let mut args = vec![];
     let tool = match layout.backend {
         Backend::Hyprland => "hyprctl",
@@ -581,7 +614,8 @@ fn guard() -> Result<()> {
                     .any(|v| v.name == o.name && v.model == o.model)),
             "Display connections changed. Check your desktop settings."
         );
-        if test.is_ok() && !l.agrees(&next) && !l.agrees(&original) {
+        if (test.is_ok() || l.locked() && !l.overlap()) && !l.agrees(&next) && !l.agrees(&original)
+        {
             bail!("Another display manager changed the layout. Its settings were left in place.")
         }
     }
@@ -667,6 +701,36 @@ mod tests {
         l.screens[0].name = "DP-1,disable".into();
         assert!(l.check().is_err());
     }
+    #[test]
+    fn lua_rules_validate_connectors_and_only_change_edited_screens() {
+        let before = dual();
+        let mut next = before.clone();
+        next.screens[1].rotation = 1;
+        next.screens[1].x = -1080;
+        assert_eq!(
+            lua_monitor_rules(&next, &before).unwrap(),
+            r#"hl.monitor({ output = "DP-2", mode = "1920x1080@60.000", position = "-1080x0", scale = 1, transform = 1 })"#
+        );
+        assert!(lua_monitor_rules(&before, &before).unwrap().is_empty());
+        let mut locked = next.clone();
+        locked.screens[1].locked = true;
+        assert!(!next.agrees(&locked));
+        assert!(before.validate(&locked).is_err());
+        next.screens[1].name = "DP-2\"".into();
+        assert!(lua_monitor_rules(&next, &before).is_err());
+    }
+
+    #[test]
+    fn custom_hyprland_color_profiles_are_read_only() {
+        let data = r#"[{"name":"DP-1","width":1920,"height":1080,"x":0,"y":0,"refreshRate":60,"colorManagementPreset":"hdr","hardwareDetails":{"hdr":true}}]"#;
+        assert!(json_layout(data, Backend::Hyprland).unwrap().locked());
+        assert!(
+            !json_layout(&data.replace(":\"hdr\"", ":\"srgb\""), Backend::Hyprland)
+                .unwrap()
+                .locked()
+        );
+    }
+
     #[test]
     fn wayland_modes_and_hotplug() {
         let json = r#"[{"name":"DP-1","position":{"x":0,"y":0},"modes":[{"width":1920,"height":1080,"refresh":59940,"current":true}],"transform":"90","scale":1.0},{"name":"DP-2","enabled":false}]"#;

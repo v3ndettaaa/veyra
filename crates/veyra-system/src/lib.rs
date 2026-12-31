@@ -10,6 +10,7 @@ pub mod devices;
 pub mod disks;
 pub mod fonts;
 pub mod health;
+mod hyprland;
 pub mod language_fonts;
 pub mod monitor;
 pub mod printing;

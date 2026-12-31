@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v3.6.0
+
+- **Apps → Startup Apps** reads Hyprland Lua modules and legacy configuration files, distinguishes active shells from installed profiles and warns about duplicate launches or missing XDG autostart support.
+- **Connections & devices → Displays** supports Lua-based Hyprland sessions through `hyprctl` without requiring a desktop shell. Layout changes last for the session. **Settings → Keyboard** switches layouts on the main keyboard.
+- **Personalization → Appearance** can change wallpapers through a running Serpantinum instance using optional Quickshell IPC (`quickshell` or `qs`). Applying an image affects all displays and may trigger Matugen.
+- **System Health** checks Hyprland config errors, the file chooser portal with optional `gdbus` and Qt version mismatches when Quickshell is running.
+- **Fonts**, **AppImages**, cleanup tools and the installer protect more linked and Git-managed files, including during removal with `--purge`.
+
 ## v3.5.0
 
 **Arrange your monitors and choose what opens when you sign in.** Veyra 3.5 adds two new pages and makes long lists quicker to open.

@@ -29,23 +29,55 @@
     launcher="$data/applications/$app_id.desktop"
     icon="$data/icons/hicolor/scalable/apps/$app_id.svg"
 
+    # Match Veyra's protection for links and Git-managed dotfiles.
+    veyra_managed_path() {
+        local path=$1 links
+        [[ $path == /* ]] || return 0
+        if [[ -f $path ]]; then
+            links=$(stat -c %h -- "$path") || return 0
+            (( links > 1 )) && return 0
+        fi
+        while [[ -n $path && $path != / ]]; do
+            if [[ -L $path || -f $path/.git || -f $path/.git/HEAD ]]; then
+                return 0
+            fi
+            path=${path%/*}
+        done
+        return 1
+    }
+
+    veyra_remove_local_file() {
+        if veyra_managed_path "$1"; then
+            printf 'Kept externally managed path %s\n' "$1"
+        else
+            rm -f -- "$1"
+        fi
+    }
+
     if (( $# )); then
-        rm -f -- "$bin/veyra" "$launcher" "$icon"
-        echo "Veyra uninstalled."
+        for path in "$bin/veyra" "$launcher" "$icon"; do
+            veyra_remove_local_file "$path"
+        done
         if [[ $1 == --purge ]]; then
             config="${XDG_CONFIG_HOME:-$HOME/.config}"
             [[ $config == /* ]] || config="$HOME/.config"
             # Integrated launchers still reference icons in the data directory.
-            rm -f -- "$config/veyra/config.toml" "$data/veyra/appimages.json"
-            echo "Removed Veyra settings and AppImage overrides."
+            veyra_remove_local_file "$config/veyra/config.toml"
+            veyra_remove_local_file "$data/veyra/appimages.json"
         fi
+        echo "Finished removing local Veyra files."
         exit 0
     fi
 
     [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] ||
         fail "Prebuilt releases currently support Linux x86_64 only."
-    for tool in curl sha256sum tar gzip install mkdir mktemp mv sed; do
+    for tool in curl sha256sum tar gzip install mkdir mktemp mv sed stat; do
         command -v "$tool" >/dev/null || fail "Missing required command: $tool"
+    done
+    for path in "$bin/veyra" "$launcher" "$icon"; do
+        if veyra_managed_path "$path"; then
+            fail "Externally managed path $path. Update it through your dotfiles."
+        fi
     done
 
     download() {

@@ -51,7 +51,11 @@ impl Panel {
 }
 
 impl VeyraShell {
-    pub fn desktop_task(&mut self, change: Option<(Kind, String)>, cx: &mut Context<Self>) {
+    pub fn desktop_task(
+        &mut self,
+        change: Option<(Kind, String, desktop::Backend)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.personal.desktop_busy {
             return;
         }
@@ -60,8 +64,8 @@ impl VeyraShell {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (prefs, result) = smol::unblock(move || {
-                let result = change.map(|(kind, value)| {
-                    desktop::apply(kind, &value)
+                let result = change.map(|(kind, value, backend)| {
+                    desktop::apply(kind, &value, backend)
                         .map(|_| kind)
                         .map_err(|e| format!("{e:#}"))
                 });
@@ -331,11 +335,18 @@ fn notice(message: &str, error: bool, p: &VeyraPalette) -> Div {
         .text_color(if error { p.warning } else { p.success })
         .child(message.to_owned())
 }
-fn confirm_desktop(kind: Kind, value: String, old: String) -> ConfirmDialog {
+fn confirm_desktop(
+    kind: Kind,
+    value: String,
+    old: String,
+    backend: desktop::Backend,
+) -> ConfirmDialog {
     let wallpaper = kind == Kind::Wallpaper;
     ConfirmDialog {
         title: format!("Change {}?", kind.name().to_lowercase()),
-        message: if wallpaper {
+        message: if wallpaper && backend.name == "Serpantinum" {
+            "Ask Serpantinum to change all displays. This replaces per-display wallpapers and may regenerate app colors if Matugen is enabled.".into()
+        } else if wallpaper {
             "Apply this image to all supported displays and workspaces. Keep the image in place."
                 .into()
         } else {
@@ -347,7 +358,7 @@ fn confirm_desktop(kind: Kind, value: String, old: String) -> ConfirmDialog {
             format!("{old} → {value}")
         }),
         confirm_label: "Apply".into(),
-        action: ConfirmAction::Desktop(kind, value),
+        action: ConfirmAction::Desktop(kind, value, backend),
     }
 }
 
@@ -359,8 +370,17 @@ pub fn appearance(s: &VeyraShell, cx: &mut Context<VeyraShell>) -> Div {
         "Set the wallpaper and choose styles for apps that follow GTK settings. Veyra has its own theme.",
         p,
     );
-    if let Some(shell) = &s.distro.desktop_shell {
-        view = view.child(notice(&format!("{shell}  ·  Shell themes and dotfiles stay unchanged. Your shell may restore its own wallpaper."), false, p));
+    let serpantinum = state
+        .preferences
+        .iter()
+        .any(|pref| pref.backend.name == "Serpantinum");
+    if serpantinum {
+        view = view.child(div().text_sm().text_color(p.text_secondary)
+            .child("Serpantinum manages the wallpaper. Shell presets and Matugen can override GTK colors and styles."));
+    } else if let Some(shell) = &s.distro.desktop_shell {
+        view = view.child(div().text_sm().text_color(p.text_secondary).child(format!(
+            "{shell} may restore its wallpaper or override GTK styles."
+        )));
     }
     if state.desktop_busy && state.preferences.is_empty() {
         return view.child(loading_rows(
@@ -374,6 +394,7 @@ pub fn appearance(s: &VeyraShell, cx: &mut Context<VeyraShell>) -> Div {
     }
     for pref in &state.preferences {
         let kind = pref.kind;
+        let backend = pref.backend;
         let old = pref.current.clone();
         if kind == Kind::Wallpaper {
             let mut cover = card(p);
@@ -381,12 +402,7 @@ pub fn appearance(s: &VeyraShell, cx: &mut Context<VeyraShell>) -> Div {
                 .gap(px(8.))
                 .items_center()
                 .child(div().flex_1().child(section_heading("Wallpaper", p)))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.text_muted)
-                        .child(pref.backend.clone()),
-                );
+                .child(div().text_xs().text_color(p.text_muted).child(backend.name));
             if let Some(e) = &pref.error {
                 cover = cover.child(actions).child(
                     div()
@@ -430,7 +446,7 @@ pub fn appearance(s: &VeyraShell, cx: &mut Context<VeyraShell>) -> Div {
                         veyra_btn_sm("apply-wallpaper", "Apply", None, BtnTone::Accent, p)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.request_confirm(
-                                    confirm_desktop(kind, value.clone(), old.clone()),
+                                    confirm_desktop(kind, value.clone(), old.clone(), backend),
                                     cx,
                                 )
                             })),
@@ -518,6 +534,12 @@ pub fn appearance(s: &VeyraShell, cx: &mut Context<VeyraShell>) -> Div {
         }
         let detail = match kind {
             Kind::Gtk => "Windows and controls in GTK apps",
+            Kind::Cursor
+                if std::env::var_os("HYPRCURSOR_THEME").is_some()
+                    || std::env::var_os("XCURSOR_THEME").is_some() =>
+            {
+                "GTK apps only. Your session sets its own cursor theme."
+            }
             Kind::Cursor => "Mouse pointer in supported apps",
             Kind::Icons => "Folders, files and application icons",
             _ => "Light or dark mode in compatible apps",
@@ -590,7 +612,10 @@ pub fn appearance(s: &VeyraShell, cx: &mut Context<VeyraShell>) -> Div {
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !active {
-                            s.request_confirm(confirm_desktop(kind, value.clone(), old.clone()), cx)
+                            s.request_confirm(
+                                confirm_desktop(kind, value.clone(), old.clone(), backend),
+                                cx,
+                            )
                         }
                     })),
                 );

@@ -12,6 +12,16 @@ pub fn managed_path(path: &Path) -> bool {
     }) || path.metadata().is_ok_and(|m| m.is_file() && m.nlink() > 1)
 }
 
+/// Check the full destination before making directories or changing related files.
+pub fn ensure_unmanaged(path: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !managed_path(path),
+        "Linked or version-controlled path. Edit the source directly at {}",
+        path.display()
+    );
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {

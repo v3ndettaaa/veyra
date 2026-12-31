@@ -126,9 +126,22 @@ impl DistroInfo {
 
 pub fn hyprland_session() -> bool {
     env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|s| !s.is_empty())
-        || ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION"].iter().any(|k| {
-            env::var(k).is_ok_and(|s| s.split(':').any(|v| v.eq_ignore_ascii_case("hyprland")))
-        })
+        || [
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP",
+            "DESKTOP_SESSION",
+        ]
+        .iter()
+        .any(|k| env::var(k).is_ok_and(|s| is_hyprland_desktop(&s)))
+}
+
+fn is_hyprland_desktop(value: &str) -> bool {
+    value.split(':').any(|name| {
+        matches!(
+            name.trim().to_ascii_lowercase().as_str(),
+            "hyprland" | "hyprland-uwsm" | "hyprland-uwsm.desktop" | "hyprland.desktop"
+        )
+    })
 }
 
 pub fn shell_name(args: &[&str]) -> Option<&'static str> {
@@ -137,7 +150,9 @@ pub fn shell_name(args: &[&str]) -> Option<&'static str> {
         .to_str()?
         .to_ascii_lowercase();
     let direct = match executable.as_str() {
+        "serpantinumd" if args.get(1) == Some(&"start") => "Serpantinum",
         "serpantinum" | "serpantinum-shell" => "Serpantinum",
+        "caelestia-shell" => "Caelestia",
         "noctalia" | "noctalia-shell" => "Noctalia",
         "dms" | "dankmaterialshell" => "DankMaterialShell",
         "hyprpanel" => "HyprPanel",
@@ -214,10 +229,45 @@ fn named_config(path: &str) -> Option<&'static str> {
     })
 }
 
-pub fn detect_desktop_shell() -> Option<String> {
+#[derive(Default)]
+pub struct DesktopShells {
+    names: std::collections::BTreeSet<&'static str>,
+    pub serpantinum_pids: Vec<u32>,
+    pub quickshell_running: bool,
+}
+
+fn same_session(vars: &str, local: &[(&str, String)]) -> bool {
+    let mut display_match = false;
+    for (key, expected) in local {
+        if let Some((_, value)) = vars
+            .split('\0')
+            .filter_map(|v| v.split_once('='))
+            .find(|(k, _)| k == key)
+        {
+            if value != expected {
+                return false;
+            }
+            display_match |= matches!(*key, "HYPRLAND_INSTANCE_SIGNATURE" | "WAYLAND_DISPLAY");
+        }
+    }
+    display_match
+        || !local
+            .iter()
+            .any(|(k, _)| matches!(*k, "HYPRLAND_INSTANCE_SIGNATURE" | "WAYLAND_DISPLAY"))
+}
+
+pub fn desktop_shells() -> Option<DesktopShells> {
     use std::os::unix::fs::MetadataExt;
     let uid = fs::metadata("/proc/self").ok()?.uid();
-    let mut names = std::collections::BTreeSet::new();
+    let mut shells = DesktopShells::default();
+    let local: Vec<_> = [
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "WAYLAND_DISPLAY",
+        "XDG_SESSION_ID",
+    ]
+    .into_iter()
+    .filter_map(|k| Some((k, env::var(k).ok().filter(|s| !s.is_empty())?)))
+    .collect();
     for proc in fs::read_dir("/proc").ok()?.flatten() {
         if !proc
             .file_name()
@@ -236,28 +286,39 @@ pub fn detect_desktop_shell() -> Option<String> {
         let Some(name) = shell_name(&args) else {
             continue;
         };
-        // Compare only the session identifiers of recognized panel processes.
-        if let Ok(data) = fs::read(proc.path().join("environ")) {
-            let vars = String::from_utf8_lossy(&data);
-            if [
-                "HYPRLAND_INSTANCE_SIGNATURE",
-                "WAYLAND_DISPLAY",
-                "XDG_SESSION_ID",
-            ]
-            .iter()
-            .any(|key| {
-                env::var(key).is_ok_and(|local| {
-                    vars.split('\0').any(|pair| {
-                        pair.split_once('=')
-                            .is_some_and(|(k, v)| k == *key && local != v)
-                    })
-                })
-            }) {
-                continue;
-            }
+        let quickshell = std::path::Path::new(args[0])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| matches!(s, "quickshell" | "quickshell-debug" | "qs"));
+        if quickshell
+            && args
+                .iter()
+                .any(|s| matches!(*s, "ipc" | "msg" | "list" | "log" | "kill"))
+        {
+            continue;
         }
-        names.insert(name);
+        // A matching config on disk or a panel on another display cannot own this session.
+        let Ok(data) = fs::read(proc.path().join("environ")) else {
+            continue;
+        };
+        if !same_session(&String::from_utf8_lossy(&data), &local) {
+            continue;
+        }
+        shells.quickshell_running |= quickshell;
+        if quickshell
+            && name == "Serpantinum"
+            && local.iter().any(|(k, _)| *k == "WAYLAND_DISPLAY")
+            && let Ok(pid) = proc.file_name().to_string_lossy().parse()
+        {
+            shells.serpantinum_pids.push(pid);
+        }
+        shells.names.insert(name);
     }
+    Some(shells)
+}
+
+pub fn detect_desktop_shell() -> Option<String> {
+    let names = desktop_shells()?.names;
     if names.contains("Serpantinum") {
         return Some(
             detect_serpantinum_version()
@@ -436,6 +497,24 @@ VERSION_ID="24.04"
         assert_eq!(info.id_like, vec!["debian"]);
         assert_eq!(info.version_id.as_deref(), Some("24.04"));
         assert!(!info.is_arch_family());
+    }
+
+    #[test]
+    fn identifies_uwsm_and_isolates_running_displays() {
+        assert!(is_hyprland_desktop("other:Hyprland"));
+        assert!(is_hyprland_desktop("hyprland-uwsm"));
+        assert!(!is_hyprland_desktop("not-hyprland"));
+        let vars = [
+            ("WAYLAND_DISPLAY", "wayland-1".into()),
+            ("HYPRLAND_INSTANCE_SIGNATURE", "here".into()),
+        ];
+        assert!(same_session("WAYLAND_DISPLAY=wayland-1\0", &vars));
+        assert!(!same_session("WAYLAND_DISPLAY=wayland-2\0", &vars));
+        assert!(!same_session(
+            "WAYLAND_DISPLAY=wayland-1\0HYPRLAND_INSTANCE_SIGNATURE=other",
+            &vars
+        ));
+        assert!(!same_session("", &vars));
     }
 
     #[test]

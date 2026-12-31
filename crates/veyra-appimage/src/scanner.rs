@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use veyra_core::{AppImageConfig, IconResolver, spawn_detached};
+use veyra_core::{AppImageConfig, IconResolver, config::ensure_unmanaged, spawn_detached};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppImageStatus {
@@ -294,11 +294,15 @@ impl AppImageManager {
     /// Moves/copies an inbox AppImage into `managed_dir`, sets +x permissions,
     /// extracts icon & `.desktop` metadata safely via `unsquashfs`, and integrates it.
     pub fn integrate(&mut self, item: &AppImageItem) -> Result<PathBuf> {
+        let slug = slugify(&item.display_name);
+        let apps_dir = user_applications_dir();
+        let desktop_path = apps_dir.join(format!("veyra-{slug}.desktop"));
+        ensure_unmanaged(&desktop_path)?;
+        ensure_unmanaged(&AppImageStore::store_path())?;
         let managed_dir = self.config.managed_dir_path();
         fs::create_dir_all(&managed_dir)
             .with_context(|| format!("creating {}", managed_dir.display()))?;
 
-        let slug = slugify(&item.display_name);
         let dest_path = if item.path.starts_with(&managed_dir) {
             item.path.clone()
         } else {
@@ -352,9 +356,8 @@ impl AppImageManager {
             update_url,
         );
 
-        let apps_dir = user_applications_dir();
         fs::create_dir_all(&apps_dir)?;
-        let desktop_path = apps_dir.join(format!("veyra-{slug}.desktop"));
+        ensure_unmanaged(&desktop_path)?;
         fs::write(&desktop_path, desktop_content)?;
         refresh_desktop_database();
 
@@ -369,9 +372,6 @@ impl AppImageManager {
 
     /// Rewrites an already-integrated AppImage's `.desktop` entry after settings change.
     pub fn apply_overrides(&mut self, item: &AppImageItem, ov: AppImageOverride) -> Result<()> {
-        self.store.upsert(item.id.clone(), ov.clone());
-        self.store.save()?;
-
         let slug = slugify(&item.display_name);
         let existing_desktop = item
             .desktop_file
@@ -382,6 +382,11 @@ impl AppImageManager {
             .desktop_file
             .clone()
             .unwrap_or_else(|| user_applications_dir().join(format!("veyra-{slug}.desktop")));
+
+        ensure_unmanaged(&desktop_path)?;
+        ensure_unmanaged(&AppImageStore::store_path())?;
+        self.store.upsert(item.id.clone(), ov.clone());
+        self.store.save()?;
 
         let name = ov
             .custom_name
@@ -413,6 +418,10 @@ impl AppImageManager {
 
     /// Cleanly removes the AppImage binary, its `.desktop` file, rollback backup, and store metadata.
     pub fn uninstall(&mut self, item: &AppImageItem) -> Result<()> {
+        if let Some(path) = &item.desktop_file {
+            ensure_unmanaged(path)?;
+        }
+        ensure_unmanaged(&AppImageStore::store_path())?;
         if item.path.exists() {
             fs::remove_file(&item.path)
                 .with_context(|| format!("removing {}", item.path.display()))?;

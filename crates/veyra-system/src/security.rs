@@ -263,36 +263,12 @@ pub fn load_system_control_snapshot() -> SystemControlSnapshot {
         }
     }
 
-    // Prefer live Hyprland keyboard state when running under Hyprland
-    if veyra_core::distro::hyprland_session() && which("hyprctl").is_some()
-        && let Ok(out) = run_capture("hyprctl", &["devices", "-j"])
-        && out.success()
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&out.stdout)
-        && let Some(kbs) = val.get("keyboards").and_then(|v| v.as_array())
+    if veyra_core::distro::hyprland_session()
+        && let Ok(kb) = hypr_keyboard()
     {
-        let main_kb = kbs
-            .iter()
-            .find(|k| k.get("main").and_then(|v| v.as_bool()) == Some(true))
-            .or_else(|| {
-                kbs.iter().find(|k| {
-                    k.get("layout")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|l| !l.is_empty())
-                })
-            });
-        if let Some(kb) = main_kb {
-            if let Some(layout) = kb.get("layout").and_then(|v| v.as_str())
-                && !layout.is_empty()
-            {
-                snap.keyboard_layouts = layout.to_string();
-            }
-            if let Some(keymap) = kb.get("active_keymap").and_then(|v| v.as_str())
-                && !keymap.is_empty()
-            {
-                snap.active_keymap = keymap.to_string();
-            }
-            snap.hyprland_keyboard_control = true;
-        }
+        snap.keyboard_layouts = kb.layout.clone();
+        snap.hyprland_keyboard_control = kb.can_switch();
+        snap.active_keymap = kb.active_keymap;
     }
 
     if snap.active_keymap.is_empty() && !snap.keyboard_layouts.is_empty() {
@@ -357,15 +333,78 @@ pub fn set_system_hostname(name: &str) -> Result<String> {
     Ok(format!("Hostname updated to {clean}"))
 }
 
+#[derive(Deserialize)]
+struct Keyboard {
+    name: String,
+    #[serde(default)]
+    main: bool,
+    #[serde(default)]
+    layout: String,
+    #[serde(default)]
+    active_keymap: String,
+    active_layout_index: Option<usize>,
+}
+
+impl Keyboard {
+    fn can_switch(&self) -> bool {
+        !self.name.is_empty()
+            && !self.name.starts_with('-')
+            && self
+                .layout
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .count()
+                > 1
+    }
+}
+
+fn parse_keyboard(data: &str) -> Result<Keyboard> {
+    #[derive(Deserialize)]
+    struct Devices {
+        keyboards: Vec<Keyboard>,
+    }
+    // An uninitialized virtual keyboard can produce a bare "none" in 0.57.
+    let normalized = data.replace(
+        "\"active_layout_index\": none",
+        "\"active_layout_index\": null",
+    );
+    let mut devices = serde_json::from_str::<Devices>(&normalized)?.keyboards;
+    devices.retain(|kb| !matches!(kb.active_keymap.as_str(), "none" | "error"));
+    let index = devices
+        .iter()
+        .position(|kb| kb.main)
+        .or_else(|| devices.iter().position(|kb| !kb.layout.is_empty()))
+        .context("Hyprland reported no active keyboard")?;
+    Ok(devices.swap_remove(index))
+}
+
+fn hypr_keyboard() -> Result<Keyboard> {
+    parse_keyboard(&crate::probe::probe("hyprctl", &["-j", "devices"], "3")?)
+}
+
 pub fn switch_next_keyboard_layout() -> Result<String> {
     if !veyra_core::distro::hyprland_session() {
         bail!("Switching keyboard layouts requires an active Hyprland session");
     }
-    let out = run_capture("hyprctl", &["switchxkblayout", "current", "next"])?;
-    if !out.success() {
-        bail!("{}", err_line(&out.stderr, &out.stdout));
+    let kb = hypr_keyboard()?;
+    if !kb.can_switch() {
+        bail!("The current keyboard needs at least two configured layouts");
     }
-    Ok("Switched to next keyboard layout".into())
+    let response = crate::probe::probe("hyprctl", &["switchxkblayout", &kb.name, "next"], "3")?;
+    if response.trim() != "ok" {
+        bail!("Hyprland: {}", response.trim());
+    }
+    let after = hypr_keyboard()?;
+    if after.name != kb.name
+        || (after.active_layout_index == kb.active_layout_index
+            && after.active_keymap == kb.active_keymap)
+    {
+        bail!("Could not confirm the new keyboard layout. Refresh and check the active keyboard.");
+    }
+    Ok(format!(
+        "Keyboard layout switched to {}",
+        after.active_keymap
+    ))
 }
 
 fn err_line(stderr: &str, stdout: &str) -> String {
@@ -396,6 +435,23 @@ My:Home:WiFi:802-11-wireless:no:no
         assert!(list[0].autoconnect);
         assert_eq!(list[1].name, "My:Home:WiFi");
         assert!(!list[1].autoconnect);
+    }
+
+    #[test]
+    fn hyprland_targets_the_main_keyboard_and_skips_single_layout_switches() {
+        let data = r#"{"keyboards":[{"name":"video-bus","layout":"us"},{"name":"main-kb","layout":"us,ir","active_layout_index":1,"active_keymap":"Persian","main":true}]}"#;
+        let kb = parse_keyboard(data).unwrap();
+        assert_eq!(kb.name, "main-kb");
+        assert_eq!(kb.active_keymap, "Persian");
+        assert!(kb.can_switch());
+        assert!(
+            !parse_keyboard(&data.replace("us,ir", "us"))
+                .unwrap()
+                .can_switch()
+        );
+        assert!(parse_keyboard(r#"{"keyboards":[]}"#).is_err());
+        let virtual_first = r#"{"keyboards":[{"name":"hl-virtual-keyboard","active_keymap":"none","active_layout_index": none,"main":true},{"name":"usb","layout":"us,ir","active_keymap":"English (US)"}]}"#;
+        assert_eq!(parse_keyboard(virtual_first).unwrap().name, "usb");
     }
 
     #[test]

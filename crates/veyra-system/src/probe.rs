@@ -2,6 +2,16 @@
 use anyhow::{Result, bail, ensure};
 use veyra_core::{run_capture, which};
 
+pub(crate) fn quickshell(args: &[&str]) -> Result<String> {
+    let tool = if which("quickshell").is_some() {
+        "quickshell"
+    } else {
+        "qs"
+    };
+    // Qt writes a locale warning to stdout in the plain C locale, corrupting IPC paths.
+    probe("env", &[&["LC_ALL=C.UTF-8", tool][..], args].concat(), "4")
+}
+
 pub(crate) fn probe(tool: &str, args: &[&str], seconds: &str) -> Result<String> {
     ensure!(which(tool).is_some(), "{tool} is not installed");
     let result = run_capture("timeout", &[&["-k", "2", seconds, tool][..], args].concat())?;

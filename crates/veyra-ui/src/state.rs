@@ -361,7 +361,7 @@ pub struct PaletteCommand {
 #[derive(Clone)]
 pub enum ConfirmAction {
     Startup(Box<veyra_system::startup::Item>, veyra_system::startup::Action),
-    Desktop(veyra_system::appearance::Kind, String),
+    Desktop(veyra_system::appearance::Kind, String, veyra_system::appearance::Backend),
     RestoreSnapshot(Box<veyra_system::backup::Snapshot>, veyra_system::backup::Selection),
     UninstallAppImage(Box<AppImageItem>),
     Print(veyra_system::printing::Action),

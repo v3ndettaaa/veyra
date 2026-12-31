@@ -25,6 +25,8 @@ pub enum Area {
     Fonts,
     Printers,
     Applications,
+    Startup,
+    Appearance,
     Security,
     AppImages,
 }
@@ -343,6 +345,88 @@ fn launchers() -> Result<(Level, String)> {
     ))
 }
 
+fn hyprland_config() -> Result<(Level, String)> {
+    // Config errors can include command arguments. Keep them out of the diagnostic report.
+    if crate::hyprland::has_config_errors()? {
+        return Ok((Warning, "Hyprland reports config errors. Run hyprctl configerrors and review the files under Startup Apps → View sources.".into()));
+    }
+    let kind = match crate::hyprland::provider() {
+        Some(crate::hyprland::Provider::Lua) => "Lua",
+        Some(crate::hyprland::Provider::Hyprlang) => "Hyprlang",
+        None => "Hyprland",
+    };
+    Ok((
+        Healthy,
+        format!("No errors reported for the running {kind} configuration."),
+    ))
+}
+
+fn file_chooser_portal() -> Result<(Level, String)> {
+    let data = probe(
+        "gdbus",
+        &[
+            "introspect",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+        ],
+        "4",
+    )?;
+    if data.contains("interface org.freedesktop.portal.FileChooser ") {
+        Ok((
+            Healthy,
+            "The desktop portal offers a file chooser for wallpaper and backup selection.".into(),
+        ))
+    } else {
+        Ok((Warning, "The desktop portal has no file chooser. Check the FileChooser backend in your portal configuration.".into()))
+    }
+}
+
+fn quickshell_qt(version: &str) -> Result<(Level, String)> {
+    let (runtime, build) = version
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Qt: "))
+        .and_then(|line| line.strip_suffix(')'))
+        .and_then(|line| line.split_once(" (built against "))
+        .filter(|(runtime, build)| !runtime.is_empty() && !build.is_empty())
+        .context("Quickshell did not report both Qt versions.")?;
+    if runtime == build {
+        Ok((
+            Healthy,
+            format!("Quickshell was built for the installed Qt version ({runtime})."),
+        ))
+    } else {
+        Ok((
+            Warning,
+            format!(
+                "Quickshell was built with Qt {build}. The system uses Qt {runtime}. Check for a matching Quickshell package if your shell is unstable."
+            ),
+        ))
+    }
+}
+
+/// Session checks shared by System Health and the read-only command-line report.
+pub fn hyprland_checks() -> Vec<Check> {
+    if !veyra_core::distro::hyprland_session() {
+        return Vec::new();
+    }
+    let mut checks = vec![
+        check("Hyprland config", Startup, hyprland_config()),
+        check("File chooser portal", Appearance, file_chooser_portal()),
+    ];
+    if veyra_core::distro::desktop_shells().is_some_and(|s| s.quickshell_running) {
+        checks.push(check(
+            "Quickshell and Qt",
+            Packages,
+            crate::probe::quickshell(&["--version", "--verbose"])
+                .and_then(|version| quickshell_qt(&version)),
+        ));
+    }
+    checks
+}
+
 pub fn scan(
     snapshot: &SystemSnapshot,
     duplicate_bytes: Option<u64>,
@@ -383,6 +467,7 @@ pub fn scan(
             },
         ),
     ];
+    checks.extend(hyprland_checks());
     if let Some(size) = cache_bytes {
         let status = if size >= 2 * 1024 * 1024 * 1024 {
             Warning
@@ -424,6 +509,18 @@ pub fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compares_quickshell_build_and_runtime_without_guessing() {
+        let mismatch = "Quickshell: 0.3.2\nQt: 6.12.1 (built against 6.12.0)\n";
+        assert_eq!(quickshell_qt(mismatch).unwrap().0, Warning);
+        assert_eq!(
+            quickshell_qt(&mismatch.replace("6.12.0", "6.12.1"))
+                .unwrap()
+                .0,
+            Healthy
+        );
+        assert!(quickshell_qt("Qt: 6.12.1").is_err());
+    }
     #[test]
     fn unavailable_is_not_healthy() {
         let result = check("Space", Storage, space(&SystemSnapshot::default()));

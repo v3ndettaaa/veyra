@@ -3,13 +3,15 @@
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     env, fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 use veyra_core::config::managed_path;
+
+mod hypr;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -43,9 +45,17 @@ pub struct Inventory {
 }
 fn text(path: &Path) -> Option<String> {
     let m = fs::metadata(path).ok()?;
-    (m.is_file() && m.len() <= 1024 * 1024)
-        .then(|| fs::read_to_string(path).ok())
-        .flatten()
+    const LIMIT: u64 = 1024 * 1024;
+    if !m.is_file() || m.len() > LIMIT {
+        return None;
+    }
+    let mut data = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_string(&mut data)
+        .ok()?;
+    (data.len() as u64 <= LIMIT).then_some(data)
 }
 fn key<'a>(data: &'a str, k: &str) -> Option<&'a str> {
     data.lines()
@@ -106,25 +116,40 @@ fn rewrite(data: &str, on: bool, managed: bool) -> Result<String> {
         body
     })
 }
-fn command_name(line: &str) -> String {
-    let mut words = line.split_whitespace().peekable();
-    while words.peek().is_some_and(|v| {
-        matches!(*v, "env" | "exec" | "uwsm" | "app" | "--" | "silent") || v.contains('=')
-    }) {
-        words.next();
+fn command_args(mut words: &[String]) -> &[String] {
+    while let Some(first) = words.first() {
+        if matches!(
+            first.as_str(),
+            "env" | "/usr/bin/env" | "exec" | "--" | "silent"
+        ) || first.split_once('=').is_some_and(|(k, _)| {
+            !k.is_empty() && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        }) {
+            words = &words[1..];
+        } else if first == "uwsm" && words.get(1).is_some_and(|s| s == "app") {
+            words = &words[2..];
+        } else {
+            break;
+        }
     }
-    let first = words.next().unwrap_or("").trim_matches(['"', '\'']);
+    words
+}
+fn command_name(words: &[String]) -> String {
+    let Some(first) = words.first() else {
+        return String::new();
+    };
     let binary = Path::new(first)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("");
     if binary == "flatpak" {
         return words
+            .iter()
+            .skip(1)
             .find(|v| *v != "run" && !v.starts_with('-'))
-            .unwrap_or("flatpak")
-            .into();
+            .cloned()
+            .unwrap_or_else(|| "flatpak".into());
     }
-    binary.to_string()
+    binary.to_owned()
 }
 fn shell_owned(cmd: &str) -> bool {
     let lower = cmd.to_ascii_lowercase();
@@ -173,12 +198,14 @@ fn entry(path: &Path, mut source: Source, desktop: &str) -> Option<Item> {
     let data = text(path)?;
     let k = |name: &str| key(&data, name);
     let exec = k("Exec").unwrap_or_default();
+    let words = shell_words::split(exec).unwrap_or_default();
+    let command = command_name(command_args(&words));
     let candidate = source == Source::Candidate;
     if candidate
         && (k("Type") != Some("Application")
             || k("NoDisplay") == Some("true")
             || !enabled(&data)
-            || exec.is_empty()
+            || command.is_empty()
             || shell_owned(exec))
     {
         return None;
@@ -204,7 +231,7 @@ fn entry(path: &Path, mut source: Source, desktop: &str) -> Option<Item> {
         "Desktop component"
     } else if excluded {
         "For another desktop"
-    } else if exec.is_empty() {
+    } else if command.is_empty() {
         "No launch command"
     } else if k("TryExec").is_some_and(|cmd| veyra_core::which(cmd).is_none()) {
         "Executable missing"
@@ -228,113 +255,13 @@ fn entry(path: &Path, mut source: Source, desktop: &str) -> Option<Item> {
         id,
         protected: !reason.is_empty(),
         detail: if reason.is_empty() {
-            format!("{label}  ·  {}", command_name(exec))
+            format!("{label}  ·  {command}")
         } else {
             format!("{reason}  ·  Read only")
         },
-        command: command_name(exec),
+        command,
         hash: digest(&data),
     })
-}
-
-fn inspect_config(
-    file: &Path,
-    inv: &mut Inventory,
-    seen: &mut BTreeSet<PathBuf>,
-    vars: &mut BTreeMap<String, String>,
-) {
-    if seen.len() >= 64 || inv.entries.len() >= 1024 {
-        return;
-    }
-    let Ok(real) = file.canonicalize() else {
-        return;
-    };
-    if !seen.insert(real.clone()) {
-        return;
-    }
-    let Some(data) = text(&real) else { return };
-    inv.files.push(file.to_owned());
-    if real != file {
-        inv.profiles
-            .push(format!("Linked config → {}", real.display()))
-    }
-    for raw in data.lines() {
-        if inv.entries.len() >= 1024 {
-            break;
-        }
-        let Some((key, value)) = raw.trim().split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if !(key.starts_with('$') || matches!(key, "source" | "exec" | "exec-once")) {
-            continue;
-        }
-        let mut value = value
-            .split('#')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_matches(['"', '\''])
-            .to_string();
-        for (k, v) in vars.iter().rev() {
-            if value.len() > 4096 {
-                break;
-            }
-            value = value.replace(k, v);
-        }
-        if value.len() > 4096 || value.is_empty() {
-            continue;
-        }
-        if key.starts_with('$') {
-            if vars.len() < 128 && key.len() > 1 && !matches!(key, "$HOME" | "$XDG_CONFIG_HOME") {
-                vars.insert(key.into(), value);
-            }
-            continue;
-        }
-        if key == "source" {
-            if let Some(v) = value.strip_prefix("~/")
-                && let Some(home) = dirs::home_dir()
-            {
-                value = home.join(v).display().to_string();
-            }
-            let path = file.parent().unwrap_or(Path::new(".")).join(value);
-            if !path.to_string_lossy().contains("**")
-                && let Ok(paths) = glob::glob(&path.to_string_lossy())
-            {
-                for child in paths.flatten().take(64) {
-                    inspect_config(&child, inv, seen, vars);
-                }
-            }
-        } else {
-            let cmd = value
-                .strip_prefix('[')
-                .and_then(|v| v.split_once(']'))
-                .map(|(_, r)| r)
-                .unwrap_or(&value);
-            let name = command_name(cmd);
-            if name.is_empty() {
-                continue;
-            }
-            let args: Vec<_> = cmd.split_whitespace().collect();
-            let label = veyra_core::distro::shell_name(&args)
-                .map(|shell| format!("{shell}  ·  {name}"))
-                .unwrap_or_else(|| name.clone());
-            inv.entries.push(Item {
-                name: label,
-                command: name,
-                enabled: true,
-                source: Source::Hyprland,
-                detail: format!(
-                    "{key}  ·  {}  ·  Read only",
-                    file.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                path: file.into(),
-                protected: true,
-                id: String::new(),
-                hash: String::new(),
-            });
-        }
-    }
 }
 
 fn config_paths(config: &Path) -> Vec<PathBuf> {
@@ -344,30 +271,6 @@ fn config_paths(config: &Path) -> Vec<PathBuf> {
         .unwrap_or_else(|| "/etc/xdg".into());
     v.extend(env::split_paths(&dirs).filter(|p| p.is_absolute()));
     v
-}
-fn hypr_file(config: &Path) -> PathBuf {
-    if let Some(path) = env::var_os("HYPRLAND_CONFIG")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        return path;
-    }
-    if let Some(sig) = env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
-        && let Some(pid) = sig
-            .to_str()
-            .and_then(|s| s.split('_').nth(1))
-            .and_then(|s| s.parse::<u32>().ok())
-        && let Ok(cmd) = fs::read_to_string(format!("/proc/{pid}/cmdline"))
-    {
-        let args: Vec<_> = cmd.split_terminator('\0').collect();
-        if args.first().is_some_and(|a| a.ends_with("Hyprland"))
-            && let Some(w) = args.windows(2).find(|w| matches!(w[0], "-c" | "--config"))
-            && Path::new(w[1]).is_absolute()
-        {
-            return w[1].into();
-        }
-    }
-    config.join("hypr/hyprland.conf")
 }
 pub fn scan() -> Result<Inventory> {
     let config = dirs::config_dir().context("No config directory")?;
@@ -383,6 +286,10 @@ pub fn scan() -> Result<Inventory> {
         ("end-4", "quickshell/ii"),
         ("Caelestia", "caelestia"),
         ("Noctalia", "noctalia"),
+        ("Noctalia", "quickshell/noctalia-shell"),
+        ("Caelestia", "quickshell/caelestia"),
+        ("DMS", "quickshell/dms"),
+        ("Omarchy", "omarchy"),
         ("DMS", "DankMaterialShell"),
         ("Hyprpanel", "hyprpanel"),
         ("Waybar", "waybar"),
@@ -396,27 +303,24 @@ pub fn scan() -> Result<Inventory> {
     {
         inv.profiles.push("Serpantinum".into())
     }
-    let hypr = veyra_core::distro::hyprland_session();
-    if hypr {
-        let mut vars = BTreeMap::from([
-            ("$XDG_CONFIG_HOME".into(), config.display().to_string()),
-            (
-                "$HOME".into(),
-                dirs::home_dir().unwrap_or_default().display().to_string(),
-            ),
-        ]);
-        inspect_config(
-            &hypr_file(&config),
-            &mut inv,
-            &mut BTreeSet::new(),
-            &mut vars,
-        );
-        inv.warnings.push("Hyprland startup commands are read only. Login apps need an XDG autostart runner such as UWSM.".into());
-        if inv.files.is_empty() {
-            inv.warnings.push(
-                "No readable Hyprland .conf found. Check custom startup scripts separately.".into(),
-            )
+    if veyra_core::distro::hyprland_session() {
+        let (file, provider) = crate::hyprland::active_config(&config);
+        let dex = hypr::inspect(&file, provider, &config, &mut inv);
+        if crate::hyprland::has_config_errors().unwrap_or(false) {
+            inv.warnings.push("Hyprland reports config errors. Some commands shown here may not run. Check hyprctl configerrors.".into());
         }
+        let systemd = crate::probe::probe(
+            "systemctl",
+            &["--user", "is-active", "xdg-desktop-autostart.target"],
+            "2",
+        )
+        .is_ok_and(|v| v.trim() == "active");
+        inv.warnings.push(match (systemd, dex) {
+            (true, true) => "Both systemd XDG autostart and a dex startup command were detected. Check for duplicate launches.",
+            (true, _) => "The systemd XDG autostart target is active.",
+            (_, true) => "Your Hyprland config includes a dex autostart command.",
+            _ => "No XDG autostart runner detected. Saved login apps may not start. Check your session scripts before adding a runner.",
+        }.into());
     }
     let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let blocked = managed_path(&config.join("autostart"));
@@ -451,6 +355,12 @@ pub fn scan() -> Result<Inventory> {
             }
         }
     }
+    let hypr_commands: BTreeSet<_> = inv
+        .entries
+        .iter()
+        .filter(|item| item.source == Source::Hyprland)
+        .map(|item| item.command.clone())
+        .collect();
     let enabled: BTreeSet<_> = inv
         .entries
         .iter()
@@ -461,6 +371,10 @@ pub fn scan() -> Result<Inventory> {
         if !item.protected && !item.enabled && enabled.contains(&item.command) {
             item.protected = true;
             item.detail = "Another startup source already launches this app".into();
+        } else if !item.protected && item.enabled && hypr_commands.contains(&item.command) {
+            item.detail =
+                "Also launched by Hyprland. Disabling this entry only affects XDG autostart."
+                    .into();
         }
         cmds.insert(item.command.clone());
     }
@@ -513,6 +427,10 @@ impl Action {
     }
 }
 pub fn change(item: &Item, action: Action) -> Result<()> {
+    ensure!(
+        !item.protected && item.source != Source::Hyprland,
+        "Managed startup entry"
+    );
     let base = dirs::config_dir()
         .context("No config directory")?
         .join("autostart");
@@ -522,7 +440,7 @@ pub fn change(item: &Item, action: Action) -> Result<()> {
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
     let fresh = scan()?;
     ensure!(
-        !item.protected && fresh.apps.iter().chain(&fresh.entries).any(|v| v == item),
+        fresh.apps.iter().chain(&fresh.entries).any(|v| v == item),
         "Entry changed or managed externally. Refresh first."
     );
     let path = base.join(&item.id);
@@ -599,10 +517,16 @@ mod tests {
         )
         .unwrap();
         let mut inv = Inventory::default();
-        inspect_config(&file, &mut inv, &mut BTreeSet::new(), &mut BTreeMap::new());
+        hypr::inspect(
+            &file,
+            crate::hyprland::Provider::Hyprlang,
+            d.path(),
+            &mut inv,
+        );
         assert_eq!(inv.files.len(), 2);
         assert_eq!(inv.entries[1].name, "firefox");
         assert_eq!(inv.entries[0].name, "Serpantinum  ·  qs");
         assert!(inv.entries.iter().all(|v| v.protected));
+        assert!(change(&inv.entries[0], Action::Disable).is_err());
     }
 }

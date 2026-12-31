@@ -58,7 +58,7 @@ pub struct Preference {
     pub kind: Kind,
     pub current: String,
     pub choices: Vec<String>,
-    pub backend: String,
+    pub backend: Backend,
     pub error: Option<String>,
 }
 
@@ -124,38 +124,71 @@ fn set(schema: &str, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn wallpaper_backend() -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backend {
+    pub name: &'static str,
+    pid: Option<u32>,
+}
+
+impl Backend {
+    fn new(name: &'static str) -> Self {
+        Self { name, pid: None }
+    }
+
+    // The shell CLI can start a daemon. Address only the running instance instead.
+    fn wallpaper_ipc(self, args: &[&str]) -> Result<String> {
+        let pid = self.pid.context("Serpantinum is not running")?.to_string();
+        let prefix = ["ipc", "--pid", &pid, "call", "wallpaper"];
+        crate::probe::quickshell(&[&prefix[..], args].concat())
+            .context("Cannot reach Serpantinum wallpaper controls. Check Quickshell and refresh.")
+    }
+}
+
+fn select_service(active: &[Backend]) -> Backend {
+    match active {
+        [] => Backend::new(""),
+        [one] => *one,
+        _ => Backend::new("Multiple services"),
+    }
+}
+
+fn wallpaper_backend() -> Backend {
     let desktop = env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .to_lowercase();
-    if desktop.contains("kde") {
-        return "plasma-apply-wallpaperimage";
-    }
-    if desktop.contains("gnome") || desktop.contains("unity") || desktop.contains("budgie") {
-        return "GNOME";
-    }
-    let mut active = Vec::new();
-    for tool in ["awww", "swww"] {
-        if probe(tool, &["query"], "2").is_ok() {
-            active.push(tool);
+    let hypr = veyra_core::distro::hyprland_session();
+    if !hypr {
+        if desktop.contains("kde") {
+            return Backend::new("plasma-apply-wallpaperimage");
+        }
+        if desktop.contains("gnome") || desktop.contains("unity") || desktop.contains("budgie") {
+            return Backend::new("GNOME");
         }
     }
-    if veyra_core::distro::hyprland_session()
+    let mut active = Vec::new();
+    if let Some(shells) = veyra_core::distro::desktop_shells() {
+        for pid in shells.serpantinum_pids {
+            active.push(Backend {
+                name: "Serpantinum",
+                pid: Some(pid),
+            });
+        }
+    }
+    for tool in ["awww", "swww"] {
+        if probe(tool, &["query"], "2").is_ok() {
+            active.push(Backend::new(tool));
+        }
+    }
+    if hypr
         && probe("hyprctl", &["hyprpaper", "listmonitors"], "2")
             .is_ok_and(|s| !s.trim().is_empty() && !s.contains("error"))
     {
-        active.push("hyprpaper");
+        active.push(Backend::new("hyprpaper"));
     }
-    if active.len() > 1 {
-        return "Multiple services";
+    if !hypr && active.is_empty() && desktop.contains("xfce") {
+        return Backend::new("Xfce");
     }
-    if let Some(service) = active.first() {
-        return service;
-    }
-    if desktop.contains("xfce") {
-        return "Xfce";
-    }
-    ""
+    select_service(&active)
 }
 fn xfce_keys() -> Result<Vec<String>> {
     let list = probe("xfconf-query", &["-c", "xfce4-desktop", "-l"], "3")?;
@@ -177,7 +210,7 @@ fn background_keys() -> Result<Vec<&'static str>> {
     }
     Ok(keys)
 }
-fn read(kind: Kind, backend: &str) -> Result<String> {
+fn read(kind: Kind, backend: Backend) -> Result<String> {
     if kind != Wallpaper {
         ensure!(
             probe("gsettings", &["writable", UI, kind.key()], "3")?.trim() == "true",
@@ -185,7 +218,11 @@ fn read(kind: Kind, backend: &str) -> Result<String> {
         );
         return get(UI, kind.key());
     }
-    match backend {
+    match backend.name {
+        "Serpantinum" => Ok(backend
+            .wallpaper_ipc(&["getWallpaperPath", ""])?
+            .trim_end_matches(['\n', '\r'])
+            .to_string()),
         "GNOME" => {
             let keys = background_keys()?;
             let dark = get(UI, "color-scheme").is_ok_and(|s| s == "prefer-dark");
@@ -203,13 +240,15 @@ fn read(kind: Kind, backend: &str) -> Result<String> {
         )?
         .trim()
         .to_owned()),
-        "plasma-apply-wallpaperimage" if which(backend).is_none() => {
+        "plasma-apply-wallpaperimage" if which(backend.name).is_none() => {
             bail!("Install plasma-apply-wallpaperimage to change the background.")
         }
         "Multiple services" => {
             bail!("Multiple wallpaper services are running. Change the background in your shell.")
         }
-        "" => bail!("Use GNOME, Plasma, Xfce or start awww, swww or hyprpaper on Wayland."),
+        "" => bail!(
+            "No supported wallpaper service detected. Check your shell before starting another service."
+        ),
         _ => Ok(String::new()),
     }
 }
@@ -274,7 +313,7 @@ pub fn scan() -> Vec<Preference> {
             let backend = if kind == Wallpaper {
                 wallpaper_backend()
             } else {
-                "GSettings"
+                Backend::new("GSettings")
             };
             let result = read(kind, backend).map(|current| {
                 if kind == Wallpaper
@@ -294,13 +333,13 @@ pub fn scan() -> Vec<Preference> {
                 } else {
                     installed(kind)
                 },
-                backend: backend.into(),
+                backend,
                 error,
             }
         })
         .collect()
 }
-pub fn apply(kind: Kind, value: &str) -> Result<()> {
+pub fn apply(kind: Kind, value: &str, expected: Backend) -> Result<()> {
     if kind != Wallpaper {
         ensure!(
             installed(kind).iter().any(|v| v == value),
@@ -314,7 +353,23 @@ pub fn apply(kind: Kind, value: &str) -> Result<()> {
         "Choose a PNG, JPEG or WebP image"
     );
     let path = file.to_str().context("Invalid wallpaper path")?;
-    match wallpaper_backend() {
+    let backend = wallpaper_backend();
+    ensure!(
+        backend == expected,
+        "Wallpaper service changed. Refresh and review the image again."
+    );
+    match backend.name {
+        "Serpantinum" => {
+            backend.wallpaper_ipc(&["setWallpaper", "all", path, ""])?;
+            for _ in 0..5 {
+                std::thread::sleep(std::time::Duration::from_millis(180));
+                let current = read(Wallpaper, backend)?;
+                if Path::new(&current).canonicalize().is_ok_and(|v| v == file) {
+                    return Ok(());
+                }
+            }
+            bail!("Serpantinum did not confirm the wallpaper. Check the shell or refresh.");
+        }
         "GNOME" => {
             let uri =
                 Url::from_file_path(&file).map_err(|_| anyhow::anyhow!("Invalid image URI"))?;
@@ -362,6 +417,23 @@ pub fn apply(kind: Kind, value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wallpaper_service_is_bound_to_one_live_instance() {
+        let shell = Backend {
+            name: "Serpantinum",
+            pid: Some(42),
+        };
+        let other = Backend {
+            pid: Some(43),
+            ..shell
+        };
+        assert_eq!(select_service(&[shell]), shell);
+        assert_ne!(select_service(&[other]), shell);
+        assert_eq!(select_service(&[shell, other]).name, "Multiple services");
+        assert!(read(Wallpaper, select_service(&[shell, Backend::new("swww")])).is_err());
+        assert!(read(Wallpaper, select_service(&[])).is_err());
+    }
+
     #[test]
     fn separates_themes_and_skips_unrelated_entries() {
         let dir = tempfile::tempdir().unwrap();

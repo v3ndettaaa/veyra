@@ -30,3 +30,16 @@ bash -s -- --purge < install.sh
 [[ ! -e $binary && ! -e $launcher && ! -e $icon ]]
 [[ ! -e $config && ! -e $overrides && -f $app && -f $app_icon ]]
 bash install.sh --purge
+
+# Keep managed files even when the user purges Veyra's local settings.
+mkdir -p "$tmp/dotfiles" "$XDG_DATA_HOME/veyra/.git"
+rmdir "$XDG_CONFIG_HOME/veyra"
+ln -s "$tmp/dotfiles" "$XDG_CONFIG_HOME/veyra"
+printf 'managed' > "$tmp/dotfiles/config.toml"
+touch "$XDG_DATA_HOME/veyra/.git/HEAD" "$overrides"
+ln -s "$tmp/dotfiles/launcher.desktop" "$launcher"
+ln "$app" "$icon"
+touch "$binary"
+bash install.sh --purge
+[[ ! -e $binary && -L $launcher && -f $icon && -f $overrides ]]
+[[ $(cat "$config") == managed ]]

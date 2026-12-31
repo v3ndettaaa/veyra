@@ -30,7 +30,7 @@ impl VeyraShell {
             let (message, result) = smol::unblock(move || {
                 let message = change.map(|(item, action)| {
                     startup::change(&item, action)
-                        .map(|_| format!("Updated {} for the next login.", item.name))
+                        .map(|_| format!("Saved the XDG autostart entry for {}.", item.name))
                         .map_err(|e| format!("{e:#}"))
                 });
                 (message, startup::scan().map_err(|e| format!("{e:#}")))
@@ -76,7 +76,7 @@ impl VeyraShell {
         let message = match action {
             Action::Remove => "Remove only this Veyra startup entry. The app stays installed.",
             Action::Add => {
-                "Copy this installed launcher to your XDG autostart folder. Its command runs at login. Only add apps you trust."
+                "Copy this installed launcher to your XDG autostart folder. Your session needs an XDG autostart runner. Only add apps you trust."
             }
             _ if item.source == Source::System => {
                 "Create a per-user override. The system launcher stays unchanged."
@@ -147,9 +147,12 @@ pub fn render(shell: &VeyraShell, window: &Window, cx: &mut Context<VeyraShell>)
                     },
                 ),
         )
-        .child(div().text_sm().text_color(p.text_secondary).child(
-            "Choose which apps launch when you sign in. Changes take effect at the next login.",
-        ));
+        .child(
+            div()
+                .text_sm()
+                .text_color(p.text_secondary)
+                .child("Choose login apps for sessions that support XDG autostart."),
+        );
     if !state.notice.is_empty() {
         view = view.child(
             div()

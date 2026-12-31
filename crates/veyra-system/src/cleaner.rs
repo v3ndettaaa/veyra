@@ -143,7 +143,7 @@ pub fn execute_cleanup(target: &CleanupTarget) -> Result<String> {
                 for rel in ["paru/clone", "yay"] {
                     let p = cache.join(rel);
                     if p.exists() {
-                        let _ = clear_directory_contents(&p);
+                        clear_directory_contents(&p)?;
                     }
                 }
             }
@@ -178,7 +178,7 @@ pub fn execute_cleanup(target: &CleanupTarget) -> Result<String> {
 }
 
 fn dir_size(path: &Path) -> u64 {
-    if !path.exists() {
+    if !path.exists() || veyra_core::config::managed_path(path) {
         return 0;
     }
     WalkDir::new(path)
@@ -192,6 +192,7 @@ fn dir_size(path: &Path) -> u64 {
 }
 
 fn clear_directory_contents(dir: &Path) -> Result<()> {
+    veyra_core::config::ensure_unmanaged(dir)?;
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
@@ -201,4 +202,22 @@ fn clear_directory_contents(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleaning_never_follows_a_linked_cache_root() {
+        let d = tempfile::tempdir().unwrap();
+        let config = d.path().join("hypr");
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join("hyprland.lua"), "config").unwrap();
+        let link = d.path().join("thumbnails");
+        std::os::unix::fs::symlink(&config, &link).unwrap();
+        assert_eq!(dir_size(&link), 0);
+        assert!(clear_directory_contents(&link).is_err());
+        assert!(config.join("hyprland.lua").is_file());
+    }
 }

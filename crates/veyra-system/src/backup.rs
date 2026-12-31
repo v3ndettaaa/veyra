@@ -154,6 +154,7 @@ fn font_path(path: &Path) -> bool {
         })
 }
 fn write_snapshot(base: &Path, roots: &[PathBuf], mut m: Manifest) -> Result<Snapshot> {
+    veyra_core::config::ensure_unmanaged(base)?;
     fs::create_dir_all(base)?;
     let tmp = tempfile::Builder::new()
         .prefix(".building-")
@@ -213,6 +214,7 @@ pub fn create(config: VeyraConfig, apps: Vec<AppEntry>, safety: bool) -> Result<
 // Check every path component before writing. Never replace an existing font.
 fn destination(root: &Path, path: &Path) -> Result<PathBuf> {
     ensure!(font_path(path), "Unsafe font path");
+    veyra_core::config::ensure_unmanaged(&root.join(path))?;
     fs::create_dir_all(root)?;
     ensure!(
         fs::symlink_metadata(root)?.is_dir(),

@@ -70,11 +70,13 @@ impl AppImageStore {
     }
 
     pub fn save_to_path(&self, path: &Path) -> Result<()> {
+        veyra_core::config::ensure_unmanaged(path)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let body = serde_json::to_string_pretty(self)?;
         let tmp = path.with_extension("json.tmp");
+        veyra_core::config::ensure_unmanaged(&tmp)?;
         fs::write(&tmp, body)?;
         fs::rename(&tmp, path)?;
         Ok(())

@@ -94,6 +94,8 @@ impl VeyraShell {
             Area::Network | Area::Security => NavSection::Connectivity,
             Area::Printers => NavSection::Printers,
             Area::Applications => NavSection::Applications,
+            Area::Startup => NavSection::Startup,
+            Area::Appearance => NavSection::Appearance,
             Area::AppImages => NavSection::AppImages,
             Area::Fonts => {
                 self.set_font_hub_tab(FontHubTab::Defaults, cx);

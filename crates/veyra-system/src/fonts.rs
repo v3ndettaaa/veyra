@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use veyra_core::run_capture;
+use veyra_core::{config::ensure_unmanaged, run_capture};
 use walkdir::WalkDir;
 
 const GOOGLE_FONTS_META_URL: &str = "https://fonts.google.com/metadata/fonts";
@@ -406,44 +406,74 @@ pub fn refresh_font_cache() {
     let _ = run_capture("fc-cache", &["-f"]);
 }
 
+fn check_font_family(family: &FontFamilyInfo) -> Result<()> {
+    ensure_unmanaged(&family.primary_dir)?;
+    let roots = [
+        user_fonts_root(),
+        disabled_fonts_root(),
+        dirs::home_dir()
+            .context("could not resolve home directory")?
+            .join(".fonts"),
+    ];
+    for face in &family.faces {
+        if !roots.iter().any(|root| face.path.starts_with(root)) {
+            bail!(
+                "Font is outside the user font directories: {}",
+                face.path.display()
+            );
+        }
+        ensure_unmanaged(&face.path)?;
+    }
+    Ok(())
+}
+
+fn prune_disabled_family(dir: &Path) {
+    if dir.parent().is_some_and(|p| p == disabled_fonts_root()) {
+        let marker = dir.join(".family");
+        if ensure_unmanaged(&marker).is_ok() {
+            let _ = fs::remove_file(marker);
+        }
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 /// Moves a user font between active `~/.local/share/fonts/veyra/Active/<slug>` and
 /// `~/.local/share/veyra/disabled-fonts/<slug>` so it can be toggled without losing files.
 pub fn set_user_font_enabled(family: &FontFamilyInfo, enable: bool) -> Result<()> {
-    let home = dirs::home_dir().context("could not resolve home directory")?;
+    if enable && family.source != FontSource::Disabled {
+        return Ok(());
+    }
+    if !enable && family.source != FontSource::User {
+        bail!("Only user-installed fonts can be disabled");
+    }
+    check_font_family(family)?;
     let slug = slugify(&family.family);
-
-    if enable {
-        if family.source != FontSource::Disabled {
-            return Ok(());
-        }
-        let target_dir = veyra_fonts_dir().join("Active").join(&slug);
-        fs::create_dir_all(&target_dir)?;
-        for face in &family.faces {
-            if !face.path.starts_with(&home) {
-                continue;
-            }
-            if let Some(fname) = face.path.file_name() {
-                let dest = target_dir.join(fname);
-                move_file_safe(&face.path, &dest)?;
-            }
-        }
-        let _ = fs::remove_dir_all(&family.primary_dir);
+    let target_dir = if enable {
+        veyra_fonts_dir().join("Active").join(&slug)
     } else {
-        if family.source != FontSource::User {
-            bail!("Only user-installed fonts can be disabled");
-        }
-        let target_dir = disabled_fonts_root().join(&slug);
-        fs::create_dir_all(&target_dir)?;
-        let _ = fs::write(target_dir.join(".family"), &family.family);
-        for face in &family.faces {
-            if !face.path.starts_with(&home) {
-                continue;
-            }
-            if let Some(fname) = face.path.file_name() {
-                let dest = target_dir.join(fname);
-                move_file_safe(&face.path, &dest)?;
-            }
-        }
+        disabled_fonts_root().join(&slug)
+    };
+    // Check every face before moving the first one.
+    ensure_unmanaged(&target_dir)?;
+    let mut moves = Vec::new();
+    for face in &family.faces {
+        let name = face.path.file_name().context("Invalid font filename")?;
+        let dest = target_dir.join(name);
+        ensure_unmanaged(&dest)?;
+        moves.push((&face.path, dest));
+    }
+    fs::create_dir_all(&target_dir)?;
+    if !enable {
+        let marker = target_dir.join(".family");
+        ensure_unmanaged(&marker)?;
+        fs::write(marker, &family.family)?;
+    }
+    for (src, dest) in moves {
+        move_file_safe(src, &dest)?;
+    }
+    if enable {
+        prune_disabled_family(&family.primary_dir);
+    } else {
         prune_empty_dir(&family.primary_dir, &user_fonts_root());
     }
 
@@ -456,23 +486,18 @@ pub fn remove_user_font(family: &FontFamilyInfo) -> Result<()> {
     if family.source == FontSource::System {
         bail!("System fonts in /usr/share/fonts are managed by your package manager");
     }
-    let home = dirs::home_dir().context("could not resolve home directory")?;
-    let allowed_roots = [
-        user_fonts_root(),
-        home.join(".fonts"),
-        disabled_fonts_root(),
-    ];
-
+    check_font_family(family)?;
     for face in &family.faces {
-        if allowed_roots.iter().any(|root| face.path.starts_with(root)) && face.path.exists() {
+        if face.path.exists() {
             fs::remove_file(&face.path)
                 .with_context(|| format!("removing {}", face.path.display()))?;
         }
     }
 
-    if family.source == FontSource::Disabled && family.primary_dir.starts_with(disabled_fonts_root())
+    if family.source == FontSource::Disabled
+        && family.primary_dir.starts_with(disabled_fonts_root())
     {
-        let _ = fs::remove_dir_all(&family.primary_dir);
+        prune_disabled_family(&family.primary_dir);
     } else {
         prune_empty_dir(&family.primary_dir, &user_fonts_root());
     }
@@ -485,6 +510,7 @@ pub fn remove_user_font(family: &FontFamilyInfo) -> Result<()> {
 /// `~/.local/share/fonts/veyra/Imported/` and returns all installed font file paths.
 pub fn install_local_font_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let dest_root = veyra_fonts_dir().join("Imported");
+    ensure_unmanaged(&dest_root)?;
     fs::create_dir_all(&dest_root)?;
     let mut installed = Vec::new();
 
@@ -496,8 +522,8 @@ pub fn install_local_font_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
         if is_font_file(path) {
             if let Some(fname) = path.file_name() {
                 let dest = dest_root.join(fname);
-                fs::copy(path, &dest)
-                    .with_context(|| format!("copying {}", path.display()))?;
+                ensure_unmanaged(&dest)?;
+                fs::copy(path, &dest).with_context(|| format!("copying {}", path.display()))?;
                 installed.push(dest);
             }
         } else if lower.ends_with(".zip")
@@ -802,6 +828,7 @@ pub fn install_google_font(
 ) -> Result<Vec<PathBuf>> {
     let slug = slugify(&entry.family);
     let dest_dir = veyra_fonts_dir().join("GoogleFonts").join(&slug);
+    ensure_unmanaged(&dest_dir)?;
     fs::create_dir_all(&dest_dir)?;
 
     let encoded = url_encode_family(&entry.family);
@@ -885,6 +912,7 @@ pub fn install_google_font(
 
         let fname = format!("{slug}-{variant_label}.ttf");
         let dest = dest_dir.join(fname);
+        ensure_unmanaged(&dest)?;
         fs::write(&dest, &bytes)?;
         installed.push(dest);
     }
@@ -1090,12 +1118,13 @@ fn extract_font_archive(archive: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>>
         bail!("Archive extraction failed: {}", status.stderr.trim());
     }
 
+    ensure_unmanaged(dest_dir)?;
     fs::create_dir_all(dest_dir)?;
     let mut installed = Vec::new();
 
     for entry in WalkDir::new(staging.path()).into_iter().flatten() {
         let p = entry.path();
-        if !p.is_file() || !is_font_file(p) {
+        if !entry.file_type().is_file() || !is_font_file(p) {
             continue;
         }
         // Skip macOS metadata artifacts and Windows-only duplicate builds
@@ -1104,6 +1133,7 @@ fn extract_font_archive(archive: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>>
             continue;
         }
         let target = dest_dir.join(fname);
+        ensure_unmanaged(&target)?;
         fs::copy(p, &target)?;
         installed.push(target);
     }
@@ -1115,6 +1145,7 @@ fn extract_font_archive(archive: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>>
 }
 
 fn move_file_safe(src: &Path, dest: &Path) -> Result<()> {
+    ensure_unmanaged(dest)?;
     if fs::rename(src, dest).is_err() {
         fs::copy(src, dest)?;
         let _ = fs::remove_file(src);
@@ -1335,6 +1366,21 @@ fn slugify(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_to_replace_a_linked_font() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source.ttf");
+        let dest = tmp.path().join("font.ttf");
+        let original = tmp.path().join("original.ttf");
+        fs::write(&source, b"new").unwrap();
+        fs::write(&original, b"old").unwrap();
+        std::os::unix::fs::symlink(&original, &dest).unwrap();
+        assert!(move_file_safe(&source, &dest).is_err());
+        assert_eq!(fs::read(source).unwrap(), b"new");
+        assert_eq!(fs::read(original).unwrap(), b"old");
+        assert!(dest.is_symlink());
+    }
 
     #[test]
     fn parses_google_css2_face_urls() {

@@ -928,7 +928,7 @@ impl VeyraShell {
         match dialog.action {
             ConfirmAction::UninstallAppImage(item) => self.uninstall_appimage(*item, cx),
             ConfirmAction::Startup(item, action) => self.startup_task(Some((*item, action)), cx),
-            ConfirmAction::Desktop(kind, value) => self.desktop_task(Some((kind, value)), cx),
+            ConfirmAction::Desktop(kind, value, backend) => self.desktop_task(Some((kind, value, backend)), cx),
             ConfirmAction::RestoreSnapshot(item, options) => self.restore_snapshot(*item, options, cx),
             ConfirmAction::Print(action) => self.update_printers(Some(action), cx),
             ConfirmAction::ApplyLanguageFonts => self.apply_language_fonts(cx),
