@@ -699,3 +699,56 @@ pub fn veyra_brand_icon(size_px: f32, scale_factor: f32, p: &VeyraPalette) -> Di
                 .object_fit(ObjectFit::Cover),
         )
 }
+
+/// Keep the layout stable while a background request is running.
+pub fn loading_rows(label: &'static str, p: &VeyraPalette, reduced: bool) -> Div {
+    let mut rows = v_flex().w_full().gap(px(16.));
+    for width in [0.62, 0.8, 0.54, 0.7] {
+        rows = rows.child(
+            h_flex()
+                .w_full()
+                .gap(px(12.))
+                .items_center()
+                .child(div().size(px(32.)).rounded(px(9.)).bg(p.bg_selected))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .w(relative(width))
+                                .h(px(10.))
+                                .rounded(px(4.))
+                                .bg(p.bg_selected),
+                        )
+                        .child(
+                            div()
+                                .w(relative(width * 0.65))
+                                .h(px(7.))
+                                .rounded(px(3.))
+                                .bg(p.bg_hover),
+                        ),
+                ),
+        );
+    }
+    let body = if reduced {
+        rows.into_any_element()
+    } else {
+        rows.with_animation(
+            "loading-rows",
+            Animation::new(std::time::Duration::from_millis(1400))
+                .repeat_synced()
+                .with_max_fps(24.),
+            |el, t| el.opacity(0.72 - 0.28 * (t * std::f32::consts::TAU).cos()),
+        )
+        .into_any_element()
+    };
+    v_flex()
+        .w_full()
+        .p(px(16.))
+        .gap(px(18.))
+        .text_sm()
+        .text_color(p.text_secondary)
+        .child(label)
+        .child(body)
+}

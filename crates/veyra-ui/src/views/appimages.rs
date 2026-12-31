@@ -1498,7 +1498,7 @@ pub fn render_organize_modal(
         )
         .with_animation(
             SharedString::from(format!("org-anim-{}", shell.organize_anim_epoch)),
-            Animation::new(DIALOG_OPEN).with_easing(ease_out),
+            Animation::new(if shell.config.general.reduce_motion { std::time::Duration::from_millis(1) } else { DIALOG_OPEN }).with_easing(ease_out),
             |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 8.0)),
         );
 

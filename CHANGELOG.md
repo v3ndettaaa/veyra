@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## v3.0.0
+
+**Make your desktop yours, then take your setup with you.** Veyra 3 puts four shortcuts on **Overview** so you can find apps, personalize your desktop, check system health or make a backup.
+
+### 🎨 Desktop appearance
+
+Open **Personalization → Appearance** to preview a wallpaper and choose a GTK theme, icons, cursor and color preference. To change only Veyra’s colors and density, choose **Veyra theme**.
+
+GTK preferences use GSettings. Wallpaper support depends on your desktop or a running Wayland service such as awww, swww or hyprpaper. On Hyprland, a wallpaper change may last only for the current session.
+
+### 📦 Backup & Restore
+
+1. Open **Storage & recovery → Backup & Restore → Create backup** to save Veyra preferences, user fonts, language rules and a list of installed apps.
+2. Choose **Review** to select what to restore. Veyra saves a safety copy first and checks font files before adding them.
+3. Use **Find in Discover** to look up missing apps and choose which ones to reinstall.
+
+> [!IMPORTANT]
+> Backups are unencrypted. Keep the entire dated folder together and restore only trusted copies. App binaries, personal documents and desktop settings outside Veyra are excluded.
+
+### 🧭 Find your way around
+
+- **System Health** and **Updates** stay near the top. **Appearance** and **Fonts** now sit together. **Monitor** and **Services** live under **Advanced**.
+- Press **Ctrl+K** to search by task. Try `wifi`, `wallpaper` or `backup`. Hover over a sidebar item for a hint.
+- Switch on **Settings → General → Reduce motion** to skip page fades and animated loading placeholders.
+- Fixed an intermittent lock error when saving language font rules in quick succession.
 - The redesigned README includes a visual tour, update instructions for each installation method and a guide to **Fonts → Defaults → Update rules** for v2.0.0 users.
 
 ## v2.1.0

@@ -1,3 +1,4 @@
+pub mod personal;
 pub mod appimages;
 pub mod connectivity;
 pub mod devices;

@@ -420,11 +420,7 @@ fn build_installed_panes(
         .into_any_element();
 
     let list_el = if shell.fonts_loading && inv.families.is_empty() {
-        empty_state(
-            "Scanning installed fonts…",
-            "Indexing Fontconfig families and your local ~/.local/share/fonts library.",
-            &p,
-        )
+        crate::widgets::loading_rows("Scanning installed fonts…", &p, shell.config.general.reduce_motion)
         .into_any_element()
     } else if filtered.is_empty() {
         empty_state(
@@ -1013,11 +1009,7 @@ fn build_google_panes(
         .into_any_element();
 
     let list_el = if shell.google_fonts_loading && shell.google_fonts.is_empty() {
-        empty_state(
-            "Loading Google Fonts…",
-            "Fetching the live catalog from fonts.google.com (cached locally for 24h).",
-            &p,
-        )
+        crate::widgets::loading_rows("Loading Google Fonts…", &p, shell.config.general.reduce_motion)
         .into_any_element()
     } else if let Some(err) = &shell.google_fonts_error {
         v_flex()

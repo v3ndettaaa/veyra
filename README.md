@@ -72,14 +72,16 @@ The release also includes a Linux tarball for manual installation. The small `.z
 
 ## Features
 
+**Overview** has four shortcuts for finding apps, personalizing the desktop, checking system health and making a backup. Hover over a sidebar item for a hint or use `Ctrl+K` to search by task. **Settings → General → Reduce motion** disables page fades and animated loading placeholders.
+
 ### One search across software sources
 
-Open **Discover** with <kbd>Ctrl</kbd> + <kbd>D</kbd>. Look up an app, compare its sources and check which package you’re about to install. **Updates** brings the available upgrades together. Open the task drawer to follow the output or copy an error.
+Open **Discover Apps** with <kbd>Ctrl</kbd> + <kbd>D</kbd>. Look up an app, compare its sources and check which package you’re about to install. **Updates** brings the available upgrades together. Open the task drawer to follow the output or copy an error.
 
 | [**Discover**](docs/images/discover.png) | [**AppImages**](docs/images/appimages.png) |
 | :--- | :--- |
 | [![Firefox listing in Discover with publisher, source and installation controls](docs/images/discover.png)](docs/images/discover.png) | [![AppImage library with launch settings and update information](docs/images/appimages.png)](docs/images/appimages.png) |
-| Browse distribution packages, the AUR and Flathub. In **Applications**, review a Flatpak’s access to folders, devices and the network. | Scan your downloads, add a launcher and set per-app flags. Compatible zsync updates reuse unchanged blocks from your local copy. |
+| Browse distribution packages, the AUR and Flathub. In **Installed Apps**, review a Flatpak’s access to folders, devices and the network. | Scan your downloads, add a launcher and set per-app flags. Compatible zsync updates reuse unchanged blocks from your local copy. |
 
 <details>
 <summary><strong>Bringing over an existing AppImage collection?</strong></summary>
@@ -89,6 +91,14 @@ Veyra scans `~/Applications`, `~/AppImages` and `~/Downloads` by default. **Orga
 Each app can have its own environment variables, update URL, sandbox and pinned version. Leave rollback backups enabled to keep the previous build after an update.
 
 </details>
+
+### Desktop appearance
+
+Open **Personalization → Appearance** to preview a wallpaper, change the color preference or pick an installed GTK, icon or cursor theme. **Veyra theme** controls the look of Veyra itself. **Fonts** is next to Appearance in the sidebar.
+
+- Choose an image or preview a thumbnail from a wallpaper directory such as `~/Wallpapers`. Confirm **Apply** and keep the original file in place.
+- Wallpaper support depends on your session. Veyra checks GNOME, Plasma, Xfce and running Wayland wallpaper services (awww, swww or hyprpaper). On Hyprland the change may only last until the wallpaper service restarts.
+- Theme changes use GSettings. Apps that use their own styles or ignore GTK preferences can look different. The file picker requires a working desktop portal.
 
 ### Per-language fonts
 
@@ -144,6 +154,13 @@ With SANE installed, **Scan to PNG** saves one page to Pictures using the scanne
 
 </details>
 
+### Backup and restore
+
+1. Choose **Storage & recovery → Backup & Restore → Create backup**. Veyra saves its preferences, active language rules, regular user font files and a list of apps, including AppImages.
+2. Select **Show in Files** and copy the entire dated folder to another drive. The default location is `~/.local/share/veyra/backups/`. Copies are unencrypted. Only restore folders you trust.
+3. Click **Review** or **Open backup folder** to select a copy from another device. Pick preferences, fonts or language rules. Veyra saves a safety copy before restoring. It adds missing fonts and refuses to overwrite conflicting files.
+4. Check **All saved apps** or review missing entries by name and source. **Find in Discover** lets you choose what to reinstall. The backup excludes app binaries, documents, system fonts and desktop settings outside Veyra.
+
 ### Desktop controls
 
 | [**Storage & Clean**](docs/images/storage.png) | [**Settings**](docs/images/settings.png) |
@@ -162,7 +179,7 @@ With SANE installed, **Scan to PNG** saves one page to Pictures using the scanne
 | --- | --- | --- | --- |
 | `Ctrl+K` | Command palette | `Ctrl+D` | Discover |
 | `Ctrl+1` | Overview | `Ctrl+2` | AppImages |
-| `Ctrl+3` | Applications | `Ctrl+4` | Updates |
+| `Ctrl+3` | Installed Apps | `Ctrl+4` | Updates |
 | `Ctrl+5` | Monitor | `Ctrl+6` | Services |
 | `Ctrl+7` | Connectivity | `Ctrl+8` | Devices & Power |
 | `Ctrl+9` | Storage & Clean | `Ctrl+0` | Fonts |

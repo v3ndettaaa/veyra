@@ -376,6 +376,52 @@ pub fn render_overview(
         .max_w(px(1080.))
         .gap(px(20.))
         .child(header)
+        .child(
+            h_flex().w_full().gap(px(10.)).children(
+                [
+                    (NavSection::Discover, "Find apps", "Search software"),
+                    (NavSection::Appearance, "Personalize", "Wallpaper & themes"),
+                    (NavSection::Health, "Check health", "Review issues"),
+                    (NavSection::Backups, "Back up", "Settings & fonts"),
+                ]
+                .into_iter()
+                .map(|(section, label, detail)| {
+                    v_flex()
+                        .id(SharedString::from(format!("quick-{label}")))
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(5.))
+                        .p(px(12.))
+                        .rounded(px(10.))
+                        .bg(p.bg_surface)
+                        .border_1()
+                        .border_color(p.hairline)
+                        .cursor_pointer()
+                        .hover(|el| el.bg(p.accent_wash).border_color(p.accent))
+                        .on_click(cx.listener(move |s, _, _, cx| s.navigate(section, cx)))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(Icon::new(section.icon()).size(px(16.)).text_color(p.accent))
+                                .child(label),
+                        )
+                        .when(!narrow, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .truncate()
+                                    .child(detail),
+                            )
+                        })
+                }),
+            ),
+        )
         .child(telemetry)
         .child(
             h_flex()

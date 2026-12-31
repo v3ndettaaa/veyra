@@ -178,12 +178,7 @@ pub fn render_applications(
                         .id("pkg-list-scroll")
                         .child(if filtered.is_empty() {
                             if shell.packages_loading && shell.packages.packages.is_empty() {
-                                empty_state(
-                                    "Loading applications…",
-                                    "Scanning Pacman, AUR, Flatpak, and Snap packages.",
-                                    p,
-                                )
-                                .py(px(36.0))
+                                crate::widgets::loading_rows("Loading applications…", p, shell.config.general.reduce_motion)
                                 .into_any_element()
                             } else {
                                 let q_for_discover = query.clone();

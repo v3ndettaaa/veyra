@@ -34,19 +34,7 @@ pub fn render_discover(
         .cloned();
 
     let left_list: AnyElement = if shell.store_loading && shell.store_apps.is_empty() {
-        empty_state(
-            if is_searching {
-                "Searching repositories…"
-            } else {
-                "Loading Discover…"
-            },
-            if is_searching {
-                "Querying official repositories, AUR, and Flathub in parallel."
-            } else {
-                "Fetching popular Linux apps and metadata."
-            },
-            &p,
-        )
+        crate::widgets::loading_rows(if is_searching { "Searching repositories…" } else { "Loading Discover…" }, &p, shell.config.general.reduce_motion)
         .into_any_element()
     } else if let Some(err) = &shell.store_error {
         v_flex()

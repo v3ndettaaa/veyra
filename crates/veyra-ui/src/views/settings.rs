@@ -134,6 +134,19 @@ fn render_general_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                 .w_full()
                 .child(section_heading("Behavior", p))
                 .child(setting_row(
+                    "Reduce motion",
+                    "Skip page transitions and loading animations.",
+                    veyra_toggle("reduce-motion", cfg.general.reduce_motion, p)
+                        .aria_label("Reduce motion")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.config.general.reduce_motion = !s.config.general.reduce_motion;
+                            if let Err(e) = s.config.save() {
+                                s.status_message = e.to_string();
+                            }
+                            cx.notify();
+                        })), p,
+                ))
+                .child(setting_row(
                     "Check for updates on launch",
                     "Check enabled package sources in the background.",
                     veyra_toggle("gen-autochk", cfg.general.auto_check_updates, p)
@@ -307,7 +320,13 @@ fn render_appearance_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> im
     v_flex()
         .w_full()
         .gap(px(26.0))
-        .child(page_title("Appearance", p))
+        .child(page_title("Veyra theme", p))
+        .child(setting_row(
+            "Looking for your desktop wallpaper?",
+            "Change GTK themes, icons and cursors in Appearance.",
+            veyra_btn("go-appearance", "Desktop appearance", Some(IconName::Palette), BtnTone::Subtle, p)
+                .on_click(cx.listener(|s, _, _, cx| s.navigate(NavSection::Appearance, cx))), p,
+        ))
         .child(
             v_flex()
                 .w_full()
@@ -513,7 +532,7 @@ fn render_typography_tab(
     v_flex()
         .w_full()
         .gap(px(24.0))
-        .child(page_title("Typography", p))
+        .child(page_title("Veyra fonts", p))
         .child(
             v_flex()
                 .w_full()

@@ -34,6 +34,8 @@ actions!(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavSection {
+    Appearance,
+    Backups,
     Overview,
     Health,
     Printers,
@@ -53,14 +55,16 @@ pub enum NavSection {
 impl NavSection {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Appearance => "Appearance",
+            Self::Backups => "Backup & Restore",
             Self::Overview => "Overview",
             Self::Health => "System Health",
             Self::Printers => "Printers & Scanners",
-            Self::Discover => "Discover",
+            Self::Discover => "Discover Apps",
             Self::Monitor => "Monitor",
             Self::Services => "Services",
             Self::AppImages => "AppImages",
-            Self::Applications => "Applications",
+            Self::Applications => "Installed Apps",
             Self::Fonts => "Fonts",
             Self::Updates => "Updates",
             Self::Connectivity => "Connectivity",
@@ -70,8 +74,31 @@ impl NavSection {
         }
     }
 
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Overview => "Quick actions and usage charts",
+            Self::Health => "Check for problems and review fixes",
+            Self::Updates => "Update Veyra and installed packages",
+            Self::Discover => "Find and install new software",
+            Self::Applications => "Remove apps, manage permissions and choose defaults",
+            Self::AppImages => "Organize and update portable apps",
+            Self::Appearance => "Wallpaper, themes, icons and mouse cursor",
+            Self::Fonts => "Install fonts and set language defaults",
+            Self::Connectivity => "Wi-Fi, Bluetooth, networks and firewall",
+            Self::DevicesPower => "Sound, microphone, display and battery",
+            Self::Printers => "Print jobs, printers and scanners",
+            Self::Backups => "Save or restore preferences and fonts",
+            Self::StorageCleaner => "Free space, manage drives and view snapshots",
+            Self::Monitor => "Inspect running processes and resource use",
+            Self::Services => "Manage systemd units, logs and startup apps",
+            Self::Settings => "Veyra preferences, default apps and system input",
+        }
+    }
+
     pub fn icon(self) -> IconName {
         match self {
+            Self::Appearance => IconName::Palette,
+            Self::Backups => IconName::Undo,
             Self::Overview => IconName::LayoutDashboard,
             Self::Health => IconName::Heart,
             Self::Printers => IconName::FileText,
@@ -115,8 +142,8 @@ impl SettingsTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::Appearance => "Appearance",
-            Self::Typography => "Typography",
+            Self::Appearance => "Veyra theme",
+            Self::Typography => "Veyra fonts",
             Self::AppImages => "AppImages",
             Self::System => "System & Input",
             Self::DefaultApps => "Default Apps",
@@ -327,6 +354,8 @@ pub struct PaletteCommand {
 
 #[derive(Clone)]
 pub enum ConfirmAction {
+    Desktop(veyra_system::appearance::Kind, String),
+    RestoreSnapshot(Box<veyra_system::backup::Snapshot>, veyra_system::backup::Selection),
     UninstallAppImage(Box<AppImageItem>),
     Print(veyra_system::printing::Action),
     ApplyLanguageFonts,
@@ -358,7 +387,8 @@ impl ConfirmAction {
                 action,
                 veyra_system::printing::Action::Remove(_) | veyra_system::printing::Action::Cancel(_)
             ),
-            Self::ApplyLanguageFonts
+            Self::Desktop(..)
+            | Self::ApplyLanguageFonts
             | Self::ApplyGtkFont { .. }
             | Self::InstallPackage(_)
             | Self::ResetFlatpakPermissions { .. }

@@ -1,3 +1,5 @@
+pub mod appearance;
+pub mod backup;
 pub mod analyzer;
 pub mod cleaner;
 pub mod connectivity;

@@ -149,6 +149,9 @@ pub fn render(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElem
                 .text_color(p.text_secondary)
                 .child(description),
         );
+    if d.checks.is_empty() && d.busy {
+        return page.child(crate::widgets::loading_rows("Checking your system…", p, shell.config.general.reduce_motion));
+    }
     if d.checks.is_empty() {
         return page;
     }

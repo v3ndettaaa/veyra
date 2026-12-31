@@ -167,6 +167,7 @@ pub struct VeyraShell {
     pub google_fonts_loading: bool,
     pub google_fonts_error: Option<String>,
     pub nerd_fonts: Vec<RemoteFontEntry>,
+    pub personal: views::personal::Panel,
     pub health: views::health::Doctor,
     pub printing: views::printing::Panel,
     pub printer_name: Entity<InputState>,
@@ -478,6 +479,8 @@ impl VeyraShell {
             "appimages" => NavSection::AppImages,
             "applications" | "apps" => NavSection::Applications,
             "fonts" => NavSection::Fonts,
+            "appearance" => NavSection::Appearance,
+            "backups" => NavSection::Backups,
             "health" | "doctor" => NavSection::Health,
             "printers" => NavSection::Printers,
             "updates" => NavSection::Updates,
@@ -664,6 +667,7 @@ impl VeyraShell {
             google_fonts_loading: false,
             google_fonts_error: None,
             nerd_fonts: nerd_fonts_catalog(),
+            personal: Default::default(),
             health: Default::default(),
             printing: Default::default(),
             printer_name,
@@ -736,7 +740,7 @@ impl VeyraShell {
         if initial_font_tab == FontHubTab::Defaults {
             shell.load_language_fonts(cx);
         }
-        if matches!(initial_section, NavSection::Health | NavSection::Printers) {
+        if matches!(initial_section, NavSection::Health | NavSection::Printers | NavSection::Appearance | NavSection::Backups) {
             shell.refresh_active(cx);
         }
         shell.start_telemetry_loop(cx);
@@ -812,7 +816,7 @@ impl VeyraShell {
     pub fn navigate(&mut self, section: NavSection, cx: &mut Context<Self>) {
         self.active_section = section;
         self.command_palette_open = false;
-        if matches!(section, NavSection::Health | NavSection::Printers) {
+        if matches!(section, NavSection::Health | NavSection::Printers | NavSection::Appearance | NavSection::Backups) {
             self.refresh_active(cx);
         }
         if section == NavSection::Fonts {
@@ -882,6 +886,8 @@ impl VeyraShell {
         };
         match dialog.action {
             ConfirmAction::UninstallAppImage(item) => self.uninstall_appimage(*item, cx),
+            ConfirmAction::Desktop(kind, value) => self.desktop_task(Some((kind, value)), cx),
+            ConfirmAction::RestoreSnapshot(item, options) => self.restore_snapshot(*item, options, cx),
             ConfirmAction::Print(action) => self.update_printers(Some(action), cx),
             ConfirmAction::ApplyLanguageFonts => self.apply_language_fonts(cx),
             ConfirmAction::CleanDuplicateAppImages => self.clean_duplicate_appimages(cx),
@@ -941,6 +947,8 @@ impl VeyraShell {
             NavSection::Discover => self.refresh_discover(true, cx),
             NavSection::AppImages => self.rescan_appimages(cx),
             NavSection::Applications => self.reload_packages(cx),
+            NavSection::Appearance => self.desktop_task(None, cx),
+            NavSection::Backups => self.load_backups(cx),
             NavSection::Health => self.scan_health(cx),
             NavSection::Printers => self.update_printers(None, cx),
             NavSection::Fonts => self.refresh_fonts_tab(cx),
@@ -3516,11 +3524,27 @@ impl VeyraShell {
             },
             PaletteCommand {
                 id: "nav-apps".into(),
-                title: "Go to Applications".into(),
-                subtitle: "Browse Pacman, AUR, Flatpak, Snap, APT, DNF".into(),
+                title: "Installed Apps".into(),
+                subtitle: "Remove apps, manage Flatpak permissions and installed packages".into(),
                 shortcut: Some(("Ctrl", "3")),
                 icon: IconName::FolderOpen,
                 action: CommandAction::Navigate(NavSection::Applications),
+            },
+            PaletteCommand {
+                id: "nav-appearance".into(),
+                title: "Desktop appearance".into(),
+                subtitle: "Wallpaper, background, GTK themes, colors, icons and cursor".into(),
+                shortcut: None,
+                icon: NavSection::Appearance.icon(),
+                action: CommandAction::Navigate(NavSection::Appearance),
+            },
+            PaletteCommand {
+                id: "nav-backups".into(),
+                title: "Backup & Restore".into(),
+                subtitle: "Save settings, recover fonts and find missing applications".into(),
+                shortcut: None,
+                icon: NavSection::Backups.icon(),
+                action: CommandAction::Navigate(NavSection::Backups),
             },
             PaletteCommand {
                 id: "nav-health".into(),
@@ -3581,7 +3605,7 @@ impl VeyraShell {
             PaletteCommand {
                 id: "nav-conn".into(),
                 title: "Go to Connectivity".into(),
-                subtitle: "Wi-Fi, saved networks, firewall, open sockets, Bluetooth".into(),
+                subtitle: "Wi-Fi, saved networks, firewall, open sockets and Bluetooth".into(),
                 shortcut: Some(("Ctrl", "7")),
                 icon: IconName::Network,
                 action: CommandAction::Navigate(NavSection::Connectivity),
@@ -3589,7 +3613,7 @@ impl VeyraShell {
             PaletteCommand {
                 id: "nav-dev".into(),
                 title: "Go to Devices & Power".into(),
-                subtitle: "PipeWire audio, displays, brightness, battery".into(),
+                subtitle: "Sound, volume, microphone, screen brightness, display and battery".into(),
                 shortcut: Some(("Ctrl", "8")),
                 icon: IconName::BatteryCharging,
                 action: CommandAction::Navigate(NavSection::DevicesPower),
@@ -3605,7 +3629,7 @@ impl VeyraShell {
             PaletteCommand {
                 id: "nav-settings".into(),
                 title: "Open Settings".into(),
-                subtitle: "Theme, accent, translucency, Google Sans & system fonts".into(),
+                subtitle: "Veyra theme, accent, interface fonts and preferences".into(),
                 shortcut: Some(("Ctrl", ",")),
                 icon: IconName::Settings,
                 action: CommandAction::Navigate(NavSection::Settings),
@@ -3814,6 +3838,13 @@ impl VeyraShell {
         let sidebar_w = if self.sidebar_collapsed { 52.0 } else { 224.0 };
         let compact = window.viewport_size().width < px(1020.);
         let brand = veyra_brand_icon(24.0, window.scale_factor(), p);
+        let related = match self.active_section {
+            NavSection::Applications => Some(SettingsTab::DefaultApps),
+            NavSection::Fonts => Some(SettingsTab::Typography),
+            NavSection::DevicesPower => Some(SettingsTab::System),
+            NavSection::Appearance => Some(SettingsTab::Appearance),
+            _ => None,
+        };
 
         h_flex()
             .w_full()
@@ -3827,7 +3858,7 @@ impl VeyraShell {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w(px(sidebar_w + if compact { 220. } else { 330. }))
+                    .min_w(px(sidebar_w + if compact { 130. } else { 170. }))
                     .h_full()
                     .items_center()
                     .child(
@@ -3873,51 +3904,29 @@ impl VeyraShell {
                                             .truncate()
                                             .child(match self.active_section {
                                                 NavSection::Printers => "Printers",
+                                                NavSection::Backups => "Backups",
                                                 section => section.title(),
                                             }),
                                     )
                                     .into_any_element()
                             }),
                     )
-                    // Contextual borderless ghost toolbar actions
-                    .child(
-                        h_flex()
-                            .px(px(8.0))
-                            .gap(px(2.0))
-                            .items_center()
-                            .flex_shrink_0()
-                            .child(
-                                veyra_btn(
-                                    "tb-check-upd",
-                                    if self.checking_updates {
-                                        "Checking…"
-                                    } else if compact {
-                                        "Updates"
-                                    } else {
-                                        "Check updates"
-                                    },
-                                    Some(IconName::RotateCw),
-                                    BtnTone::Ghost,
-                                    p,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.trigger_check_updates(cx);
-                                })),
-                            )
-                            .child(
-                                veyra_btn(
-                                    "tb-scan-ai",
-                                    if compact { "Scan" } else { "Scan AppImages" },
-                                    Some(IconName::Inbox),
-                                    BtnTone::Ghost,
-                                    p,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.rescan_appimages(cx);
-                                    this.navigate(NavSection::AppImages, cx);
-                                })),
-                            ),
-                    ),
+                    .when(matches!(self.active_section, NavSection::Overview | NavSection::Updates), |row| {
+                        row.child(veyra_btn("tb-check-upd", if self.checking_updates { "Checking…" } else { "Check updates" },
+                            Some(IconName::RotateCw), BtnTone::Ghost, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.trigger_check_updates(cx))))
+                    })
+                    .when_some(related, |row, tab| {
+                        row.child(veyra_btn("tb-related", tab.label(), Some(IconName::Settings), BtnTone::Ghost, p)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_tab = tab;
+                                this.navigate(NavSection::Settings, cx);
+                            })))
+                    })
+                    .when(self.active_section == NavSection::AppImages, |row| {
+                        row.child(veyra_btn("tb-scan-ai", "Scan AppImages", Some(IconName::Inbox), BtnTone::Ghost, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.rescan_appimages(cx))))
+                    }),
             )
             // Dead-center command palette trigger pill (zero pointer blocking!)
             .child(
@@ -4002,12 +4011,12 @@ impl VeyraShell {
         let nav_row = |section: NavSection, count: Option<usize>, cx: &mut Context<Self>| {
             let active = self.active_section == section;
             let row_bg = if active {
-                p.bg_selected
+                p.accent_wash
             } else {
                 hsla(0., 0., 0., 0.)
             };
-            let hover_bg = if active { p.bg_selected } else { p.bg_hover };
-            let icon_fg = if active { p.text_primary } else { p.text_muted };
+            let hover_bg = if active { p.accent_wash } else { p.bg_hover };
+            let icon_fg = if active { p.accent } else { p.text_muted };
             let text_fg = if active {
                 p.text_primary
             } else {
@@ -4019,9 +4028,12 @@ impl VeyraShell {
                 .role(Role::Button)
                 .aria_label(section.title())
                 .aria_selected(active)
-                .when(collapsed, |el| el.tooltip(move |window, cx| Tooltip::new(section.title()).build(window, cx)))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(if collapsed { section.title() } else { section.hint() }).build(window, cx)
+                })
                 .w_full()
-                .h(px(32.0))
+                .h(px(30.0))
+                .flex_shrink_0()
                 .px(px(9.0))
                 .rounded(px(6.0))
                 .bg(row_bg)
@@ -4033,7 +4045,7 @@ impl VeyraShell {
                 })
                 .text_color(text_fg)
                 .hover(move |s| s.bg(hover_bg).text_color(p.text_primary))
-                .active(move |s| s.bg(p.bg_selected))
+                .active(move |s| s.bg(p.accent_wash))
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -4075,30 +4087,14 @@ impl VeyraShell {
         let group_label = |label: &'static str| {
             div()
                 .px(px(9.0))
-                .pt(px(14.0))
-                .pb(px(4.0))
+                .pt(px(7.0))
+                .pb(px(1.0))
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text_muted)
                 .child(label)
         };
 
-        let ai_count = Some(self.appimage_report.items.len());
-        let app_count = if self.packages.gui_app_count > 0 {
-            Some(self.packages.gui_app_count)
-        } else {
-            None
-        };
-        let active_font_count = self
-            .font_inventory
-            .families
-            .len()
-            .saturating_sub(self.font_inventory.disabled_count);
-        let font_count = if active_font_count > 0 {
-            Some(active_font_count)
-        } else {
-            None
-        };
         let upd_count = Some(self.pending_updates.len());
 
         v_flex()
@@ -4116,29 +4112,29 @@ impl VeyraShell {
                     .min_h_0()
                     .px(px(8.0))
                     .py(px(10.0))
-                    .gap(px(2.0))
+                    .gap(px(1.0))
                     .overflow_y_scrollbar()
                     .id("nav-scroll")
-                    // Top primary items (just like Lycoris Inbox / Search)
                     .child(nav_row(NavSection::Overview, None, cx))
                     .child(nav_row(NavSection::Health, self.health.issue_count(), cx))
                     .child(nav_row(NavSection::Updates, upd_count, cx))
-                    // Software group
-                    .when(!collapsed, |el| el.child(group_label("Software")))
+                    .when(!collapsed, |el| el.child(group_label("Apps")))
                     .child(nav_row(NavSection::Discover, None, cx))
-                    .child(nav_row(NavSection::AppImages, ai_count, cx))
-                    .child(nav_row(NavSection::Applications, app_count, cx))
-                    .child(nav_row(NavSection::Fonts, font_count, cx))
-                    // System group
-                    .when(!collapsed, |el| el.child(group_label("System")))
-                    .child(nav_row(NavSection::Monitor, None, cx))
-                    .child(nav_row(NavSection::Services, None, cx))
-                    .child(nav_row(NavSection::StorageCleaner, None, cx))
-                    // Hardware group
-                    .when(!collapsed, |el| el.child(group_label("Hardware")))
+                    .child(nav_row(NavSection::Applications, None, cx))
+                    .child(nav_row(NavSection::AppImages, None, cx))
+                    .when(!collapsed, |el| el.child(group_label("Personalization")))
+                    .child(nav_row(NavSection::Appearance, None, cx))
+                    .child(nav_row(NavSection::Fonts, None, cx))
+                    .when(!collapsed, |el| el.child(group_label("Connections & devices")))
                     .child(nav_row(NavSection::Connectivity, None, cx))
                     .child(nav_row(NavSection::DevicesPower, None, cx))
-                    .child(nav_row(NavSection::Printers, None, cx)),
+                    .child(nav_row(NavSection::Printers, None, cx))
+                    .when(!collapsed, |el| el.child(group_label("Storage & recovery")))
+                    .child(nav_row(NavSection::Backups, None, cx))
+                    .child(nav_row(NavSection::StorageCleaner, None, cx))
+                    .when(!collapsed, |el| el.child(group_label("Advanced")))
+                    .child(nav_row(NavSection::Monitor, None, cx))
+                    .child(nav_row(NavSection::Services, None, cx)),
             )
             // Bottom Settings + quiet user/distro line (exact Lycoris bottom chrome)
             .child(
@@ -4634,9 +4630,8 @@ impl VeyraShell {
         self.build_palette_commands()
             .into_iter()
             .filter(|c| {
-                query.is_empty()
-                    || c.title.to_lowercase().contains(&query)
-                    || c.subtitle.to_lowercase().contains(&query)
+                let terms = format!("{} {}", c.title, c.subtitle).to_lowercase().replace('-', "");
+                query.split_whitespace().all(|word| terms.contains(&word.replace('-', "")))
             })
             .take(10)
             .collect()
@@ -4924,7 +4919,7 @@ impl VeyraShell {
             )
             .with_animation(
                 SharedString::from(format!("pal-anim-{}", self.palette_anim_epoch)),
-                Animation::new(DIALOG_OPEN).with_easing(ease_out),
+                Animation::new(if self.config.general.reduce_motion { Duration::from_millis(1) } else { DIALOG_OPEN }).with_easing(ease_out),
                 |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 8.0)),
             );
 
@@ -5120,7 +5115,7 @@ impl VeyraShell {
             )
             .with_animation(
                 SharedString::from(format!("cfm-anim-{}", self.confirm_anim_epoch)),
-                Animation::new(DIALOG_OPEN).with_easing(ease_out),
+                Animation::new(if self.config.general.reduce_motion { Duration::from_millis(1) } else { DIALOG_OPEN }).with_easing(ease_out),
                 |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 8.0)),
             );
 
@@ -5178,6 +5173,8 @@ impl Render for VeyraShell {
             NavSection::Applications => {
                 views::packages::render_applications(self, window, cx).into_any_element()
             }
+            NavSection::Appearance => views::personal::appearance(self, cx).into_any_element(),
+            NavSection::Backups => views::personal::backups(self, cx).into_any_element(),
             NavSection::Health => views::health::render(self, cx).into_any_element(),
             NavSection::Printers => views::printing::render(self, window, cx).into_any_element(),
             NavSection::Fonts => views::fonts::render_fonts(self, window, cx).into_any_element(),
@@ -5198,6 +5195,18 @@ impl Render for VeyraShell {
             NavSection::Settings => {
                 views::settings::render_settings(self, window, cx).into_any_element()
             }
+        };
+
+        let active_view = if self.config.general.reduce_motion {
+            active_view
+        } else {
+            div().w_full().flex().justify_center().when(full_bleed, |el| el.h_full())
+                .child(active_view)
+                .with_animation(
+                    SharedString::from(format!("page-{}", self.active_section.title())),
+                    Animation::new(Duration::from_millis(155)).with_easing(ease_out),
+                    |el, t| el.opacity(0.35 + 0.65 * t),
+                ).into_any_element()
         };
 
         div()

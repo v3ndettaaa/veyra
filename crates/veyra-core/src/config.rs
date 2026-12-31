@@ -199,6 +199,7 @@ impl AppImageConfig {
 pub struct GeneralConfig {
     pub refresh_interval_ms: u64,
     pub auto_check_updates: bool,
+    pub reduce_motion: bool,
 }
 
 impl Default for GeneralConfig {
@@ -206,6 +207,7 @@ impl Default for GeneralConfig {
         Self {
             refresh_interval_ms: 1500,
             auto_check_updates: true,
+            reduce_motion: false,
         }
     }
 }

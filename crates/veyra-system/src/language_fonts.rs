@@ -290,6 +290,14 @@ impl Saved {
         let lock = fs::File::open(dir)?;
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
             .context("Another font change is in progress")?;
+        let result = self.write_locked(file, dir, rules);
+        // A concurrent fork can briefly keep the descriptor open after drop.
+        // Release the lock before another save or restore checks this directory.
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock)?;
+        result
+    }
+
+    fn write_locked(&self, file: &Path, dir: &Path, rules: &Rules) -> Result<Self> {
         ensure!(
             Self::at(file)? == *self,
             "Font settings changed externally. Reload before applying."

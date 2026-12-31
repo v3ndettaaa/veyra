@@ -269,6 +269,11 @@ pub fn render(
             )
         })
         .when(state.adding, |el| el.child(add_form(shell, window, cx)));
+    if state.busy && data.queues.is_empty() && state.discovery.is_none() {
+        return page.child(crate::widgets::loading_rows(
+            "Checking print queues…", p, shell.config.general.reduce_motion,
+        ));
+    }
     if let Some(found) = &state.discovery {
         page = page.child(section_heading("Discovered devices", p));
         for note in &found.notes {
