@@ -16,6 +16,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Preview release notes
+        if: github.event_name == 'push'
+        run: python3 scripts/release_notes.py >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test release notes
+        run: python3 tests/release_notes.py
+
       - name: Test installer removal options
         run: bash tests/installer.sh
 
