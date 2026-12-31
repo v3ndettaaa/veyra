@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The redesigned README includes a visual tour, update instructions for each installation method and a guide to **Fonts → Defaults → Update rules** for v2.0.0 users.
+
 ## v2.1.0
 
 **Keep your Persian, Arabic and English fonts separate.** A desktop font rule or a secondary language could take priority over the language an app requested. Veyra now checks the first language and applies your choice before desktop font aliases.

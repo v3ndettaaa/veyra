@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="270" viewBox="0 0 1200 270" role="img" aria-labelledby="title">
+  <title id="title">Veyra — Linux Control Center</title>
+  <defs>
+    <clipPath id="frame"><rect width="1200" height="270" rx="26"/></clipPath>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#090e18"/>
+      <stop offset=".62" stop-color="#0e3039"/>
+      <stop offset="1" stop-color="#227f7b"/>
+    </linearGradient>
+    <radialGradient id="mist">
+      <stop stop-color="#60fbe3" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#00b7af" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ridge" x2=".15" y2="1">
+      <stop stop-color="#178984"/>
+      <stop offset="1" stop-color="#0c2532"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#2aa9a2"/>
+      <stop offset="1" stop-color="#0c222f"/>
+    </linearGradient>
+    <path id="star" d="M0-6 1-1 6 0 1 1 0 6-1 1-6 0-1-1Z"/>
+    <path id="trees" d="M0 0 6-16H3L9-30H7L12-46 17-30H15L21-16H18L24 0H19L27-23H24L31-38H29L35-57 42-38H40L47-23H44L52 0Z"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="270" fill="url(#sky)"/>
+    <ellipse cx="198" cy="158" rx="320" ry="180" fill="url(#mist)"/>
+    <ellipse cx="1069" cy="115" rx="254" ry="158" fill="url(#mist)"/>
+    <g fill="#b3fff4">
+      <use href="#star" x="106" y="46"/><use href="#star" x="326" y="95"/>
+      <use href="#star" x="858" y="42"/><use href="#star" x="1147" y="66"/>
+      <path d="M66 79h2v2h-2zM224 39h3v3h-3zM368 31h2v2h-2zM298 57h2v2h-2zM467 42h2v2h-2zM779 23h2v2h-2zM862 111h3v3h-3zM896 77h2v2h-2zM949 28h2v2h-2zM1124 25h2v2h-2zM1192 90h2v2h-2z"/>
+      <circle cx="1033" cy="105" r="44"/>
+    </g>
+    <g fill="none" stroke="#adfcef" stroke-opacity=".23">
+      <circle cx="1033" cy="105" r="60"/><circle cx="1033" cy="105" r="79"/>
+      <path d="M113 101h87m-35-9h72m658 31h106m-24 7h66m67-35h47"/>
+    </g>
+    <!-- Mountain silhouettes and the lake below the wordmark -->
+    <path fill="#23666b" d="M0 127 72 120 204 154 243 133 290 155 319 150 458 226 710 226 872 159 887 166 939 107 996 136 1013 129 1186 87 1200 93V241H0Z"/>
+    <path fill="url(#ridge)" stroke="#48caba" stroke-width="2" d="M-5 106 62 126 152 67 210 135 229 138 314 192 381 200 491 238H-5ZM714 238 837 198 879 181 932 150 959 155 1074 85 1150 134 1210 107V239Z"/>
+    <path fill="#0b2732" d="M152 68 133 125 104 144 84 182 0 155 0 107 62 127ZM1074 86 1095 135 1146 162 1189 150 1200 174V115L1150 135Z"/>
+    <path fill="#9cf9df" d="M152 67 116 91 135 85 133 99 150 82 164 112 163 91 187 107ZM1074 85 1025 115 1053 105 1043 125 1070 102 1089 124 1083 102 1117 113Z"/>
+    <path fill="#0b363f" stroke="#1b746f" d="M0 122 73 148 110 138 211 193 239 186 332 214 499 238H0ZM1200 121 1136 144 1111 141 1037 181 979 176 879 211 835 208 699 238H1200Z"/>
+    <path fill="#135058" d="M284 239 516 215 556 224 627 198 737 224 799 213 974 239Z"/>
+    <path fill="url(#water)" d="M0 236H1200V270H0Z"/>
+    <path fill="none" stroke="#7cfbea" stroke-opacity=".57" d="M347 237h524m-486 5h111m27 6h91m12-7h91m56 8h59m-200 7h50m-110 8h24m-155-8h44"/>
+    <g fill="#081922">
+      <path d="M0 146 192 212 261 219 351 242 460 251 280 253 395 270H0ZM1200 152 1063 208 1008 211 884 240 732 245 951 253 832 270H1200Z"/>
+      <use href="#trees" transform="translate(2 171) scale(1.3)"/>
+      <use href="#trees" x="57" y="180"/><use href="#trees" x="101" y="198"/>
+      <use href="#trees" transform="translate(153 204) scale(.66)"/>
+      <use href="#trees" transform="translate(186 216) scale(.48)"/>
+      <use href="#trees" transform="translate(1126 187) scale(1.55)"/>
+      <use href="#trees" x="1088" y="202"/><use href="#trees" x="1045" y="214"/>
+      <use href="#trees" transform="translate(1012 217) scale(.65)"/>
+    </g>
+    <!-- Original mark from assets/icons/veyra.svg, embedded for GitHub -->
+    <g transform="translate(391 64) scale(.16)">
+      <rect x="14" y="14" width="712" height="712" rx="164" fill="#090A0C" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="16"/>
+      <path fill="#1BB5A6" d="M100 170H278L405 466 535 170H630L415 620H315Z"/>
+      <path fill="#F5F7F7" d="M305 170H399L451 297 405 408Z"/>
+    </g>
+    <g font-family="DejaVu Sans, sans-serif" font-weight="700">
+      <text x="533" y="138" font-size="96" letter-spacing="-5" fill="#f3fffd">Veyra</text>
+      <text x="540" y="177" font-size="17" letter-spacing="2.8" fill="#87ead9">LINUX CONTROL CENTER</text>
+    </g>
+  </g>
+</svg>
