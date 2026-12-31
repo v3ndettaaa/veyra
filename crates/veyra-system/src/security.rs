@@ -264,7 +264,7 @@ pub fn load_system_control_snapshot() -> SystemControlSnapshot {
     }
 
     // Prefer live Hyprland keyboard state when running under Hyprland
-    if which("hyprctl").is_some()
+    if veyra_core::distro::hyprland_session() && which("hyprctl").is_some()
         && let Ok(out) = run_capture("hyprctl", &["devices", "-j"])
         && out.success()
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&out.stdout)
@@ -358,6 +358,9 @@ pub fn set_system_hostname(name: &str) -> Result<String> {
 }
 
 pub fn switch_next_keyboard_layout() -> Result<String> {
+    if !veyra_core::distro::hyprland_session() {
+        bail!("Switching keyboard layouts requires an active Hyprland session");
+    }
     let out = run_capture("hyprctl", &["switchxkblayout", "current", "next"])?;
     if !out.success() {
         bail!("{}", err_line(&out.stderr, &out.stdout));

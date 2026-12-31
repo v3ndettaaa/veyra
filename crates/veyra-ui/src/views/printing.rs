@@ -11,7 +11,7 @@ pub struct Panel {
     overview: Overview,
     discovery: Option<Discovery>,
     details: Option<Details>,
-    busy: bool,
+    pub(crate) busy: bool,
     adding: bool,
     message: String,
     failed: bool,
@@ -33,7 +33,7 @@ impl VeyraShell {
         self.printing.failed = false;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { work() }).await;
+            let result = smol::unblock(work).await;
             let _ = this.update(cx, |shell, cx| {
                 shell.printing.busy = false;
                 shell.printing.message.clear();
@@ -271,7 +271,9 @@ pub fn render(
         .when(state.adding, |el| el.child(add_form(shell, window, cx)));
     if state.busy && data.queues.is_empty() && state.discovery.is_none() {
         return page.child(crate::widgets::loading_rows(
-            "Checking print queues…", p, shell.config.general.reduce_motion,
+            "Checking print queues…",
+            p,
+            shell.config.general.reduce_motion,
         ));
     }
     if let Some(found) = &state.discovery {

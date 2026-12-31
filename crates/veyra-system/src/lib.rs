@@ -1,3 +1,5 @@
+pub mod displays;
+pub mod startup;
 pub mod appearance;
 pub mod backup;
 pub mod analyzer;
@@ -59,6 +61,6 @@ pub use security::{
     set_system_timezone, set_wifi_autoconnect, switch_next_keyboard_layout,
 };
 pub use services::{
-    AutostartEntry, ServiceScope, SystemdUnit, control_unit, fetch_unit_logs, list_autostart,
-    list_systemd_units, toggle_autostart,
+    ServiceScope, SystemdUnit, control_unit, fetch_unit_logs,
+    list_systemd_units,
 };

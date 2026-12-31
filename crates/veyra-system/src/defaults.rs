@@ -211,6 +211,9 @@ pub fn set_default_app(category: DefaultAppCategory, desktop_id: &str) -> Result
         bail!("Invalid desktop application identifier: {clean_id}");
     }
 
+    if veyra_core::config::managed_path(&mimeapps_list_path()) {
+        bail!("The default applications file is linked or version controlled. Edit your dotfiles directly.");
+    }
     if veyra_core::which("xdg-mime").is_some() {
         let mut args: Vec<&str> = vec!["default", clean_id];
         args.extend_from_slice(category.mimes());
@@ -233,7 +236,7 @@ pub fn set_default_app(category: DefaultAppCategory, desktop_id: &str) -> Result
     Ok(format!("Updated {} default to {}", category.label(), clean_id))
 }
 
-fn standard_application_dirs() -> Vec<(PathBuf, &'static str)> {
+pub(crate) fn standard_application_dirs() -> Vec<(PathBuf, &'static str)> {
     let mut dirs = Vec::new();
     if let Some(data) = dirs::data_local_dir() {
         dirs.push((data.join("applications"), "User"));
@@ -494,7 +497,14 @@ where
 /// Fallback writer for `~/.config/mimeapps.list` when `xdg-mime` is absent.
 /// Preserves all other sections and unrelated MIME entries and writes atomically.
 pub fn update_mimeapps_file(path: &Path, mimes: &[&str], desktop_id: &str) -> Result<()> {
-    let existing = fs::read_to_string(path).unwrap_or_default();
+    if veyra_core::config::managed_path(path) {
+        bail!("Refusing to overwrite a linked or version controlled MIME configuration.");
+    }
+    let existing = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
     let mut section_order: Vec<String> = Vec::new();
     let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut current_section: Option<String> = None;
@@ -553,9 +563,9 @@ pub fn update_mimeapps_file(path: &Path, mimes: &[&str], desktop_id: &str) -> Re
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("list.veyra-tmp");
-    fs::write(&tmp, out)?;
-    fs::rename(&tmp, path)?;
+    let tmp = tempfile::NamedTempFile::new_in(path.parent().context("Missing MIME directory")?)?;
+    fs::write(tmp.path(), out)?;
+    tmp.persist(path)?;
     Ok(())
 }
 
@@ -634,6 +644,18 @@ Exec=zen-browser --new-window
             archive_slot.candidates[0].desktop_id,
             "io.github.yappologistic.Maia.desktop"
         );
+    }
+
+    #[test]
+    fn linked_mimeapps_file_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mimeapps.list");
+        let source = dir.path().join("original");
+        fs::write(&source, "original").unwrap();
+        std::os::unix::fs::symlink(&source, &file).unwrap();
+        assert!(update_mimeapps_file(&file, &["image/png"], "app.desktop").is_err());
+        assert!(file.is_symlink());
+        assert_eq!(fs::read_to_string(&source).unwrap(), "original");
     }
 
     #[test]

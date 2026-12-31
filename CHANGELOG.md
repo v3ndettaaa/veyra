@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## v3.5.0
+
+**Arrange your monitors and choose what opens when you sign in.** Veyra 3.5 adds two new pages and makes long lists quicker to open.
+
+### 🖥️ Arrange your displays
+
+Open **Connections & devices → Displays**. Drag screens to snap their edges together, drop one onto another to swap places, or stack them vertically. Select a screen to adjust resolution, refresh rate, rotation and supported Wayland scales.
+
+![Veyra arranging two simulated Hyprland displays at different scales](docs/images/displays.png)
+
+> [!TIP]
+> Choose **Test layout**. You have 15 seconds to select **Keep layout** before Veyra rolls back the preview. Changes last for the current session and leave your compositor files untouched.
+
+Display controls use GNU `timeout` with `hyprctl` on Hyprland, `xrandr` on X11 or `wlr-randr` on supported Wayland desktops. Mirrored layouts and some advanced modes are read-only.
+
+### 🚀 Choose your startup apps
+
+- Open **Apps → Startup Apps** to add installed apps, pause them at login or remove entries created by Veyra. Changes take effect at your next sign-in.
+- Use **Managed → View sources** to trace Hyprland startup commands back to their configuration files. Veyra reads these commands without running or rewriting them.
+- On Hyprland, login apps need an XDG autostart runner such as UWSM.
+
+### 🛡️ Shells and dotfiles
+
+Veyra distinguishes running shells such as Serpantinum from profiles found on disk. It protects linked and Git-managed settings paths, including startup entries, language font rules and Veyra preferences. If multiple Wayland wallpaper services are active, use your shell to change the background.
+
+### ⚡ Faster navigation
+
+**Installed Apps**, **Services** and **Fonts → Defaults** now render visible rows on demand. Large update lists load in groups. A spinner shows when a page is still fetching data, and **Settings → General → Reduce motion** turns off animated indicators.
+
 ## v3.0.0
 
 **Make your desktop yours, then take your setup with you.** Veyra 3 puts four shortcuts on **Overview** so you can find apps, personalize your desktop, check system health or make a backup.

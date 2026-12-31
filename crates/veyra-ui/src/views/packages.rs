@@ -28,7 +28,8 @@ pub fn render_applications(
         .packages
         .packages
         .iter()
-        .filter(|pkg| {
+        .enumerate()
+        .filter(|(_, pkg)| {
             let mode_ok = match shell.pkg_filter_mode {
                 PackageFilterMode::GuiApps => pkg.is_gui_app,
                 PackageFilterMode::ExplicitOnly => pkg.explicit,
@@ -49,15 +50,14 @@ pub fn render_applications(
                 || pkg.name.to_lowercase().contains(&query)
                 || pkg.description.to_lowercase().contains(&query)
         })
-        .take(250)
-        .cloned()
+        .map(|(index, _)| index)
         .collect();
 
     let selected = shell
         .selected_pkg_id
         .as_ref()
         .and_then(|id| shell.packages.packages.iter().find(|pkg| &pkg.id == id))
-        .or_else(|| filtered.first())
+        .or_else(|| filtered.first().map(|i| &shell.packages.packages[*i]))
         .cloned();
 
     let sources: Vec<(PackageSource, usize)> = shell
@@ -174,8 +174,7 @@ pub fn render_applications(
                         .min_h_0()
                         .w_full()
                         .p(px(8.0))
-                        .overflow_y_scrollbar()
-                        .id("pkg-list-scroll")
+                        .overflow_hidden()
                         .child(if filtered.is_empty() {
                             if shell.packages_loading && shell.packages.packages.is_empty() {
                                 crate::widgets::loading_rows("Loading applications…", p, shell.config.general.reduce_motion)
@@ -212,102 +211,115 @@ pub fn render_applications(
                                     .into_any_element()
                             }
                         } else {
-                            let mut rows = v_flex().w_full().gap(px(1.0));
-                            for pkg in &filtered {
-                                let is_sel = selected.as_ref().is_some_and(|s| s.id == pkg.id);
-                                let (bg, fg) = source_badge_tint(pkg.source, p);
-                                let pkg_id = pkg.id.clone();
+                            let entity = cx.entity();
+                            let mono = mono.clone();
+                            let selected = selected.clone();
+                            let list = uniform_list("pkg-rows", filtered.len(), move |range: std::ops::Range<usize>, _: &mut Window, cx: &mut App| {
+                                let shell = entity.read(cx);
+                                let p = &shell.palette;
+                                let units_source = &shell.packages.packages;
+                                let mut rows = Vec::with_capacity(range.len());
+                                for index in range {
+                                    let Some(pkg) = units_source.get(filtered[index]) else { continue };
+                                    let ent = entity.clone();
+                                    let is_sel = selected.as_ref().is_some_and(|s| s.id == pkg.id);
+                                    let (bg, fg) = source_badge_tint(pkg.source, p);
+                                    let pkg_id = pkg.id.clone();
 
-                                rows = rows.child(
-                                    div()
-                                        .id(SharedString::from(format!("pkg-row-{}", pkg.id)))
-                                        .w_full()
-                                        .px(px(10.0))
-                                        .py(px(shell.config.appearance.density.row_padding_y()))
-                                        .rounded(px(6.0))
-                                        .bg(if is_sel {
-                                            p.accent_wash
-                                        } else {
-                                            hsla(0., 0., 0., 0.)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(if is_sel {
-                                                p.accent_wash_hover
+                                    rows.push(
+                                        div()
+                                            .id(SharedString::from(format!("pkg-row-{}", pkg.id)))
+                                            .w_full()
+                                            .px(px(10.0))
+                                            .py(px(shell.config.appearance.density.row_padding_y()))
+                                            .rounded(px(6.0))
+                                            .bg(if is_sel {
+                                                p.accent_wash
                                             } else {
-                                                p.bg_hover
+                                                hsla(0., 0., 0., 0.)
                                             })
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_package(&pkg_id, cx);
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap(px(10.0))
-                                                .items_center()
-                                                .child(app_icon_view(
-                                                    pkg.icon_path.as_deref(),
-                                                    &pkg.display_name,
-                                                        28.0,
-                                                    p,
-                                                ))
-                                                .child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .gap(px(2.0))
-                                                        .child(
-                                                            h_flex()
-                                                                .w_full()
-                                                                .justify_between()
-                                                                .items_center()
-                                                                .gap(px(8.0))
-                                                                .child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .text_sm()
-                                                                        .font_weight(FontWeight::MEDIUM)
-                                                                        .text_color(p.text_primary)
-                                                                        .truncate()
-                                                                        .child(pkg.display_name.clone()),
-                                                                )
-                                                                .child(tag(pkg.source.label(), bg, fg)),
-                                                        )
-                                                        .child(
-                                                            h_flex()
-                                                                .w_full()
-                                                                .justify_between()
-                                                                .items_center()
-                                                                .gap(px(8.0))
-                                                                .child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .text_xs()
-                                                                        .text_color(p.text_muted)
-                                                                        .truncate()
-                                                                        .child(pkg.description.clone()),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .font_family(mono.clone())
-                                                                        .text_color(p.text_muted)
-                                                                        .flex_shrink_0()
-                                                                        .child(if pkg.size_bytes > 0 {
-                                                                            format_bytes(pkg.size_bytes)
-                                                                        } else {
-                                                                            pkg.version.clone()
-                                                                        }),
-                                                                ),
-                                                        ),
-                                                ),
-                                        ),
-                                );
-                            }
-                            rows.into_any_element()
+                                            .hover(|s| {
+                                                s.bg(if is_sel {
+                                                    p.accent_wash_hover
+                                                } else {
+                                                    p.bg_hover
+                                                })
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                ent.update(cx, |this, cx| this.select_package(&pkg_id, cx));
+                                            })
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .gap(px(10.0))
+                                                    .items_center()
+                                                    .child(app_icon_view(
+                                                        pkg.icon_path.as_deref(),
+                                                        &pkg.display_name,
+                                                            28.0,
+                                                        p,
+                                                    ))
+                                                    .child(
+                                                        v_flex()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .gap(px(2.0))
+                                                            .child(
+                                                                h_flex()
+                                                                    .w_full()
+                                                                    .justify_between()
+                                                                    .items_center()
+                                                                    .gap(px(8.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .text_sm()
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(p.text_primary)
+                                                                            .truncate()
+                                                                            .child(pkg.display_name.clone()),
+                                                                    )
+                                                                    .child(tag(pkg.source.label(), bg, fg)),
+                                                            )
+                                                            .child(
+                                                                h_flex()
+                                                                    .w_full()
+                                                                    .justify_between()
+                                                                    .items_center()
+                                                                    .gap(px(8.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .text_xs()
+                                                                            .text_color(p.text_muted)
+                                                                            .truncate()
+                                                                            .child(pkg.description.clone()),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .font_family(mono.clone())
+                                                                            .text_color(p.text_muted)
+                                                                            .flex_shrink_0()
+                                                                            .child(if pkg.size_bytes > 0 {
+                                                                                format_bytes(pkg.size_bytes)
+                                                                            } else {
+                                                                                pkg.version.clone()
+                                                                            }),
+                                                                    ),
+                                                            ),
+                                                    ),
+                                            ),
+                                    );
+                                }
+                                rows
+                            }).size_full().track_scroll(&shell.pkg_scroll);
+                            div().relative().size_full().child(list)
+                                .child(gpui_kit::component::scroll::Scrollbar::vertical(&shell.pkg_scroll))
+                                .into_any_element()
                         }),
                 ),
         )
@@ -1010,7 +1022,7 @@ pub fn render_updates(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                 .child(empty_state(title, description, p).py(px(14.)))
         } else {
             let mut list = v_flex().w_full();
-            for upd in &shell.pending_updates {
+            for upd in shell.pending_updates.iter().take(shell.visible_updates) {
                 let (bg, fg) = source_badge_tint(upd.source, p);
                 list = list.child(
                     h_flex()
@@ -1042,6 +1054,16 @@ pub fn render_updates(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                                 .text_color(p.text_secondary)
                                 .child(format!("{}  →  {}", upd.current_version, upd.new_version)),
                         ),
+                );
+            }
+            let remaining = shell.pending_updates.len().saturating_sub(shell.visible_updates);
+            if remaining > 0 {
+                list = list.child(
+                    veyra_btn_sm("more-updates", format!("Show more  ·  {remaining} remaining"), None, BtnTone::Subtle, p)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.visible_updates += 48;
+                            cx.notify();
+                        })),
                 );
             }
             list

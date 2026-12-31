@@ -3,7 +3,7 @@ use crate::state::{ConfirmAction, ConfirmDialog, FontHubTab, GoogleFontCategory}
 use crate::widgets::{
     BtnTone, section_heading, segment_item, segmented_track, veyra_btn, veyra_btn_sm, veyra_input,
 };
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -69,7 +69,7 @@ pub struct Editor {
     role: usize,
     current: String,
     notice: String,
-    busy: bool,
+    pub(crate) busy: bool,
     ready: bool,
     generation: u64,
     configured_only: bool,
@@ -162,12 +162,10 @@ impl VeyraShell {
         e.notice = "Reading Fontconfig…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async {
-                    Saved::load().and_then(|saved| Catalog::load().map(|cat| (saved, cat)))
-                })
-                .await;
+            let result = smol::unblock(move || {
+                Saved::load().and_then(|saved| Catalog::load().map(|cat| (saved, cat)))
+            })
+            .await;
             let _ = this.update(cx, |shell, cx| {
                 let e = &mut shell.language_fonts;
                 e.busy = false;
@@ -195,10 +193,7 @@ impl VeyraShell {
         let role = ROLES[e.role];
         e.current.clear();
         cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_executor()
-                .spawn(async move { resolve(&tag, role) })
-                .await;
+            let found = smol::unblock(move || resolve(&tag, role)).await;
             let _ = this.update(cx, |shell, cx| {
                 let e = &mut shell.language_fonts;
                 if token == e.generation {
@@ -222,10 +217,7 @@ impl VeyraShell {
         e.notice = "Saving font rules…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { saved.apply(&draft) })
-                .await;
+            let result = smol::unblock(move || saved.apply(&draft)).await;
             let _ = this.update(cx, |shell, cx| {
                 let e = &mut shell.language_fonts;
                 e.busy = false;
@@ -255,8 +247,7 @@ pub fn panes(
     let p = &shell.palette;
     let e = &shell.language_fonts;
     let filter = shell.language_search.read(cx).value().trim().to_lowercase();
-    let mut list = v_flex().p(px(8.)).gap(px(2.));
-    let mut count = 0;
+    let mut entries = Vec::new();
     for (tag, label, sample) in LANGUAGES
         .iter()
         .copied()
@@ -272,7 +263,7 @@ pub fn panes(
         }
 
         let selected = e.tag == tag;
-        let code = tag.to_string();
+
         let configured = e
             .draft
             .keys()
@@ -280,57 +271,78 @@ pub fn panes(
         if e.configured_only && !configured {
             continue;
         }
-        count += 1;
-        list = list.child(
-            h_flex()
-                .id(SharedString::from(format!("lang-{tag}")))
-                .rounded(px(6.))
-                .px(px(10.))
-                .h(px(33.))
-                .flex_shrink_0()
-                .cursor_pointer()
-                .when(selected, |row| row.bg(p.bg_selected))
-                .hover(|s| s.bg(p.bg_hover))
-                .justify_between()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .text_color(if selected { p.accent } else { p.text_primary })
-                        .child(label.to_owned()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if configured { p.accent } else { p.text_muted })
-                        .child(format!(
-                            "{}{}",
-                            if configured { "●  " } else { "" },
-                            tag.to_uppercase()
-                        )),
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    let e = &mut s.language_fonts;
-                    e.select(code.clone(), e.role.min(2));
-                    s.resolve_language_font(cx);
-                })),
-        );
+        entries.push((tag.to_owned(), label.to_owned(), selected, configured));
     }
-    if count == 0 {
-        list = list.child(
+    let count = entries.len();
+    let entity = cx.entity();
+    let rail = div().size_full().p(px(8.)).relative();
+    let rail = if count == 0 {
+        rail.child(
             div()
                 .p(px(12.))
                 .text_sm()
                 .child("No matching language. Try a language code."),
-        );
-    }
-    let rail = div()
-        .id("languages")
+        )
+    } else {
+        let list = uniform_list(
+            "languages",
+            count,
+            move |range: std::ops::Range<usize>, _: &mut Window, cx: &mut App| {
+                let p = &entity.read(cx).palette;
+                let mut rows = Vec::with_capacity(range.len());
+                for idx in range {
+                    let (tag, label, selected, configured) = &entries[idx];
+                    let code = tag.clone();
+                    let ent = entity.clone();
+                    rows.push(
+                        h_flex()
+                            .id(SharedString::from(format!("lang-{tag}")))
+                            .w_full()
+                            .gap(px(8.))
+                            .rounded(px(6.))
+                            .px(px(10.))
+                            .h(px(33.))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .when(*selected, |row| row.bg(p.bg_selected))
+                            .hover(|s| s.bg(p.bg_hover))
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(if *selected { p.accent } else { p.text_primary })
+                                    .child(label.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if *configured { p.accent } else { p.text_muted })
+                                    .child(format!(
+                                        "{}{}",
+                                        if *configured { "●  " } else { "" },
+                                        tag.to_uppercase()
+                                    )),
+                            )
+                            .on_click(move |_, _, cx| {
+                                ent.update(cx, |s, cx| {
+                                    let e = &mut s.language_fonts;
+                                    e.select(code.clone(), e.role.min(2));
+                                    s.resolve_language_font(cx);
+                                })
+                            }),
+                    );
+                }
+                rows
+            },
+        )
         .size_full()
-        .overflow_y_scrollbar()
-        .child(list);
+        .track_scroll(&shell.language_scroll);
+        rail.child(list)
+            .child(Scrollbar::vertical(&shell.language_scroll))
+    };
     let footer = format!("{} languages & scopes  ·  {} rules", count, e.draft.len());
     let left = h_flex()
         .w_full()

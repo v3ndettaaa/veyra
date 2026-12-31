@@ -1,3 +1,5 @@
+pub mod displays;
+pub mod startup;
 pub mod personal;
 pub mod appimages;
 pub mod connectivity;

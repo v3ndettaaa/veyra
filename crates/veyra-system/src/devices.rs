@@ -195,52 +195,15 @@ pub fn set_brightness_percent(pct: u8) -> Result<()> {
 }
 
 fn load_displays() -> Vec<DisplayOutput> {
-    if let Ok(out) = run_capture("hyprctl", &["monitors", "-j"])
-        && out.success()
-        && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&out.stdout)
-    {
-        return arr
-            .into_iter()
-            .map(|m| DisplayOutput {
-                name: m["name"].as_str().unwrap_or("Display").to_string(),
-                resolution: format!(
-                    "{}×{}",
-                    m["width"].as_u64().unwrap_or(0),
-                    m["height"].as_u64().unwrap_or(0)
-                ),
-                refresh_hz: format!("{:.1} Hz", m["refreshRate"].as_f64().unwrap_or(60.0)),
-                scale: format!("{:.2}x", m["scale"].as_f64().unwrap_or(1.0)),
-                description: m["description"].as_str().unwrap_or("").to_string(),
-            })
-            .collect();
-    }
-
-    if let Ok(out) = run_capture("xrandr", &["--current"])
-        && out.success()
-    {
-        let mut list = Vec::new();
-        for line in out.stdout.lines() {
-            if line.contains(" connected") {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                let name = parts.first().copied().unwrap_or("Display").to_string();
-                let res = parts
-                    .iter()
-                    .find(|p| p.contains('x') && p.contains('+'))
-                    .and_then(|p| p.split('+').next())
-                    .unwrap_or("Active")
-                    .to_string();
-                list.push(DisplayOutput {
-                    name,
-                    resolution: res,
-                    refresh_hz: "Auto".to_string(),
-                    scale: "1.0x".to_string(),
-                    description: "X11 Output".to_string(),
-                });
-            }
-        }
-        return list;
-    }
-    Vec::new()
+    crate::displays::scan()
+        .map(|layout| layout.screens.into_iter().map(|output| DisplayOutput {
+            name: output.name,
+            resolution: output.mode.size(),
+            refresh_hz: output.mode.hz(),
+            scale: format!("{:.2}x", output.scale),
+            description: output.model,
+        }).collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn read_battery_snapshot() -> BatterySnapshot {

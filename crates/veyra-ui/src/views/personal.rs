@@ -18,13 +18,13 @@ use veyra_theme::VeyraPalette;
 #[derive(Default)]
 pub struct Panel {
     preferences: Vec<Preference>,
-    desktop_busy: bool,
+    pub(crate) desktop_busy: bool,
     desktop_message: String,
     desktop_error: bool,
     expanded: Option<Kind>,
     image: Option<PathBuf>,
     applied_image: Option<PathBuf>,
-    busy: bool,
+    pub(crate) busy: bool,
     message: String,
     error: bool,
     items: Vec<Snapshot>,
@@ -59,17 +59,15 @@ impl VeyraShell {
         self.personal.desktop_message.clear();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (prefs, result) = cx
-                .background_executor()
-                .spawn(async move {
-                    let result = change.map(|(kind, value)| {
-                        desktop::apply(kind, &value)
-                            .map(|_| kind)
-                            .map_err(|e| format!("{e:#}"))
-                    });
-                    (desktop::scan(), result)
-                })
-                .await;
+            let (prefs, result) = smol::unblock(move || {
+                let result = change.map(|(kind, value)| {
+                    desktop::apply(kind, &value)
+                        .map(|_| kind)
+                        .map_err(|e| format!("{e:#}"))
+                });
+                (desktop::scan(), result)
+            })
+            .await;
             let _ = this.update(cx, |s, cx| {
                 let state = &mut s.personal;
                 state.preferences = prefs;
@@ -212,24 +210,18 @@ impl VeyraShell {
         .into();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (result, list) = cx
-                .background_executor()
-                .spawn(async move {
-                    let result = match job {
-                        Job::List => Ok(Outcome::List),
-                        Job::Create => {
-                            backup::create(config, apps, false).map(|_| Outcome::Created)
-                        }
-                        Job::Open(path) => backup::inspect(&path).map(Outcome::Review),
-                        Job::Restore(item, options) => {
-                            backup::restore(&item, options, config, apps)
-                                .map(|(config, n)| Outcome::Restored(config, n))
-                        }
-                    }
-                    .map_err(|e| format!("{e:#}"));
-                    (result, backup::list().map_err(|e| e.to_string()))
-                })
-                .await;
+            let (result, list) = smol::unblock(move || {
+                let result = match job {
+                    Job::List => Ok(Outcome::List),
+                    Job::Create => backup::create(config, apps, false).map(|_| Outcome::Created),
+                    Job::Open(path) => backup::inspect(&path).map(Outcome::Review),
+                    Job::Restore(item, options) => backup::restore(&item, options, config, apps)
+                        .map(|(config, n)| Outcome::Restored(config, n)),
+                }
+                .map_err(|e| format!("{e:#}"));
+                (result, backup::list().map_err(|e| e.to_string()))
+            })
+            .await;
             let _ = this.update(cx, |s, cx| {
                 s.finish_backup(result, cx);
                 match list {
@@ -367,7 +359,10 @@ pub fn appearance(s: &VeyraShell, cx: &mut Context<VeyraShell>) -> Div {
         "Set the wallpaper and choose styles for apps that follow GTK settings. Veyra has its own theme.",
         p,
     );
-    if state.desktop_busy {
+    if let Some(shell) = &s.distro.desktop_shell {
+        view = view.child(notice(&format!("{shell}  ·  Shell themes and dotfiles stay unchanged. Your shell may restore its own wallpaper."), false, p));
+    }
+    if state.desktop_busy && state.preferences.is_empty() {
         return view.child(loading_rows(
             "Reading desktop preferences…",
             p,

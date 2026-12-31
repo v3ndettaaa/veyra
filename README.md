@@ -92,6 +92,24 @@ Each app can have its own environment variables, update URL, sandbox and pinned 
 
 </details>
 
+### Displays
+
+Open **Connections & devices → Displays**. Drag a screen to line up its edges or drop it onto another screen to swap places. **Side by side** and **Stack vertically** arrange the whole desktop. Choose a numbered screen to adjust its resolution, refresh rate, orientation and supported Wayland scales.
+
+[![Veyra display editor with two simulated monitors at different scales](docs/images/displays.png)](docs/images/displays.png)
+
+Choose **Test layout** and then **Keep layout** within 15 seconds. Leaving the page or closing the app also requests a rollback. If a display disconnects or another tool takes over during a successful preview, Veyra avoids replaying the old layout over those changes.
+
+**Display changes last for the current session.** Veyra leaves compositor files alone. Your shell may restore its defaults on reload or login. Mirrored layouts and detected advanced modes such as VRR or HDR are read-only. The example above uses simulated Hyprland outputs.
+
+### Startup Apps
+
+Open **Apps → Startup Apps** to add installed applications or enable and disable login entries. Changes take effect at the next login. Veyra writes user overrides for system entries and only offers removal for unchanged entries it created.
+
+- **Managed** shows protected entries, including linked launchers and recognized shell components. **View sources** lists detected profiles separately from the running shell.
+- On Hyprland, Veyra reads common `source`, `exec` and `exec-once` declarations without running them. Dynamic shell scripts and arbitrary configuration generators may be missing from the list.
+- Login apps require XDG autostart support in your session. On a minimal Hyprland setup, check your session manager or existing autostart runner before adding another one. Veyra never inserts a second runner into your dotfiles.
+
 ### Desktop appearance
 
 Open **Personalization → Appearance** to preview a wallpaper, change the color preference or pick an installed GTK, icon or cursor theme. **Veyra theme** controls the look of Veyra itself. **Fonts** is next to Appearance in the sidebar.
@@ -205,6 +223,7 @@ Veyra detects local tools at runtime. Available actions depend on your distribut
 | --- | --- |
 | Software | Flatpak, Snap, Polkit for privileged operations |
 | AppImages | SquashFS tools for extraction, Bubblewrap or Firejail for sandboxing |
+| Displays | GNU `timeout` and `hyprctl` on Hyprland, `xrandr` on X11 or `wlr-randr` on compatible Wayland compositors |
 | Fonts | Fontconfig, `iso-codes` for additional language names |
 | Printers and scanners | GNU `timeout`, CUPS client tools, SANE `scanimage` |
 | Storage | UDisks2, Btrfs tools, Snapper or Timeshift |
@@ -215,7 +234,7 @@ Veyra detects local tools at runtime. Available actions depend on your distribut
 
 ## Configuration
 
-Veyra stores preferences in `~/.config/veyra/config.toml` by default. Interface fonts here affect Veyra itself. Use [language fonts](#per-language-fonts) for other applications.
+Veyra stores preferences in `~/.config/veyra/config.toml` by default. Veyra treats linked settings paths and Git working trees as externally managed. If preferences cannot be written, changes to the interface apply only to the running app. Interface fonts here affect Veyra itself. Use [language fonts](#per-language-fonts) for other applications.
 
 <details>
 <summary><strong>Appearance and AppImage defaults</strong></summary>

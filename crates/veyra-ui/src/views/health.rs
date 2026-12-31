@@ -9,7 +9,7 @@ use veyra_system::health::{Area, Check, Level, scan};
 #[derive(Default)]
 pub struct Doctor {
     checks: Vec<Check>,
-    busy: bool,
+    pub(crate) busy: bool,
     last: String,
     issues_only: bool,
 }
@@ -56,15 +56,13 @@ impl VeyraShell {
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let checks = cx
-                .background_executor()
-                .spawn(async move {
-                    if snapshot.memory_total == 0 {
-                        snapshot = veyra_system::SystemTelemetry::new().sample();
-                    }
-                    scan(&snapshot, duplicates, caches)
-                })
-                .await;
+            let checks = smol::unblock(move || {
+                if snapshot.memory_total == 0 {
+                    snapshot = veyra_system::SystemTelemetry::new().sample();
+                }
+                scan(&snapshot, duplicates, caches)
+            })
+            .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.health.checks = checks;
                 shell.health.busy = false;
@@ -150,7 +148,11 @@ pub fn render(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl IntoElem
                 .child(description),
         );
     if d.checks.is_empty() && d.busy {
-        return page.child(crate::widgets::loading_rows("Checking your system…", p, shell.config.general.reduce_motion));
+        return page.child(crate::widgets::loading_rows(
+            "Checking your system…",
+            p,
+            shell.config.general.reduce_motion,
+        ));
     }
     if d.checks.is_empty() {
         return page;

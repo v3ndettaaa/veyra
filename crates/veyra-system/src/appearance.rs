@@ -134,16 +134,23 @@ fn wallpaper_backend() -> &'static str {
     if desktop.contains("gnome") || desktop.contains("unity") || desktop.contains("budgie") {
         return "GNOME";
     }
+    let mut active = Vec::new();
     for tool in ["awww", "swww"] {
         if probe(tool, &["query"], "2").is_ok() {
-            return tool;
+            active.push(tool);
         }
     }
-    if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+    if veyra_core::distro::hyprland_session()
         && probe("hyprctl", &["hyprpaper", "listmonitors"], "2")
             .is_ok_and(|s| !s.trim().is_empty() && !s.contains("error"))
     {
-        return "hyprpaper";
+        active.push("hyprpaper");
+    }
+    if active.len() > 1 {
+        return "Multiple services";
+    }
+    if let Some(service) = active.first() {
+        return service;
     }
     if desktop.contains("xfce") {
         return "Xfce";
@@ -198,6 +205,9 @@ fn read(kind: Kind, backend: &str) -> Result<String> {
         .to_owned()),
         "plasma-apply-wallpaperimage" if which(backend).is_none() => {
             bail!("Install plasma-apply-wallpaperimage to change the background.")
+        }
+        "Multiple services" => {
+            bail!("Multiple wallpaper services are running. Change the background in your shell.")
         }
         "" => bail!("Use GNOME, Plasma, Xfce or start awww, swww or hyprpaper on Wayland."),
         _ => Ok(String::new()),

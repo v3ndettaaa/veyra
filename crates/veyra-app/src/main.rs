@@ -50,6 +50,9 @@ impl AssetSource for VeyraAssets {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(veyra_system::displays::GUARD)) {
+        return veyra_system::displays::guard_main();
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("veyra=info")),

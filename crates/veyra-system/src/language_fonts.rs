@@ -286,6 +286,10 @@ impl Saved {
 
     fn save_at(&self, file: &Path, rules: &Rules) -> Result<Self> {
         let dir = file.parent().context("Invalid config path")?;
+        for path in [file.to_owned(), file.with_file_name(ACTIVE), file.with_extension("conf.bak")] {
+            ensure!(!veyra_core::config::managed_path(&path),
+                "Fontconfig rules are linked or version controlled. Edit your dotfiles directly.");
+        }
         fs::create_dir_all(dir)?;
         let lock = fs::File::open(dir)?;
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
@@ -349,6 +353,18 @@ mod tests {
         assert!(c.supports("Mono", "fa", "monospace"));
         assert!(!c.supports("Other", "fa", "sans-serif"));
     }
+    #[test]
+    fn linked_config_directory_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dotfiles");
+        fs::create_dir(&target).unwrap();
+        let linked = dir.path().join("conf.d");
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        let file = linked.join("99-veyra-fonts.conf");
+        assert!(Saved::default().save_at(&file, &Rules::new()).is_err());
+        assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+    }
+
     #[test]
     fn refuses_symlinks_and_concurrent_writers() {
         let dir = tempfile::tempdir().unwrap();

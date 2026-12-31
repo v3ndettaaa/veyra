@@ -39,7 +39,7 @@ use veyra_packages::{
     reset_flatpak_overrides, search_store, set_flatpak_permission,
 };
 use veyra_system::{
-    AutostartEntry, BlockDisk, BluetoothSnapshot, CleanupTarget, DefaultAppCategory,
+    BlockDisk, BluetoothSnapshot, CleanupTarget, DefaultAppCategory,
     DefaultAppsSnapshot, DevicesSnapshot, DiskUsageReport, FirewallBackend, FirewallSnapshot,
     FontFamilyInfo, FontInventory, FontSource, NetworkSnapshot, PowerProfile, RemoteFontEntry,
     RemoteFontProvider, SavedWifiProfile, ServiceScope, SnapshotBackend, StorageHardwareSnapshot,
@@ -47,7 +47,7 @@ use veyra_system::{
     bluetooth_connect, bluetooth_disconnect, bluetooth_set_power, control_unit,
     create_system_snapshot, eject_removable_disk, execute_cleanup, fetch_google_font_preview,
     fetch_google_fonts_catalog, fetch_unit_logs, forget_saved_wifi, install_google_font,
-    install_local_font_paths, install_nerd_font, kill_process, list_autostart, list_systemd_units,
+    install_local_font_paths, install_nerd_font, kill_process, list_systemd_units,
     load_bluetooth_snapshot, load_default_apps_snapshot, load_devices_snapshot,
     load_firewall_snapshot, load_installed_fonts, load_network_snapshot, load_saved_wifi_profiles,
     load_storage_hardware_snapshot, load_system_control_snapshot, mount_block_device,
@@ -56,7 +56,7 @@ use veyra_system::{
     scan_disk_usage_streaming, set_brightness_percent, set_default_app, set_default_audio_sink,
     set_firewall_enabled, set_ntp_enabled, set_power_profile, set_system_hostname,
     set_system_timezone, set_user_font_enabled, set_volume_percent, set_wifi_autoconnect,
-    switch_next_keyboard_layout, terminate_process, toggle_autostart, toggle_mic_mute,
+    switch_next_keyboard_layout, terminate_process, toggle_mic_mute,
     toggle_volume_mute, unmount_block_device, wifi_connect, wifi_set_enabled,
 };
 use veyra_theme::{
@@ -105,6 +105,7 @@ pub struct VeyraShell {
     pub selected_pkg_id: Option<String>,
     pub selected_flatpak_report: Option<FlatpakPermissionsReport>,
     pub pending_updates: Vec<PendingUpdate>,
+    pub visible_updates: usize,
     pub checking_updates: bool,
     pub updates_checked: bool,
     pub arch_orphans: Vec<String>,
@@ -127,13 +128,20 @@ pub struct VeyraShell {
     pub store_search: Entity<InputState>,
     pub store_search_epoch: u64,
     pub store_list_scroll: UniformListScrollHandle,
+    pub service_scroll: UniformListScrollHandle,
+    pub language_scroll: UniformListScrollHandle,
+    pub pkg_scroll: UniformListScrollHandle,
 
     // Services & Startup
     pub service_tab: ServiceTab,
     pub service_filter: ServiceFilter,
     pub system_units: Vec<SystemdUnit>,
     pub user_units: Vec<SystemdUnit>,
-    pub autostart_entries: Vec<AutostartEntry>,
+    pub startup: views::startup::Panel,
+    pub startup_search: Entity<InputState>,
+    pub displays: views::displays::Panel,
+    pub loading_sections: HashSet<NavSection>,
+    pub loaded_sections: HashSet<NavSection>,
     pub selected_unit_name: Option<String>,
     pub selected_unit_logs: Vec<String>,
 
@@ -280,6 +288,7 @@ impl VeyraShell {
         });
         let pkg_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter packages…"));
         let proc_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter processes…"));
+        let startup_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search startup apps…"));
         let service_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter units…"));
         let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter system fonts…"));
         let initial_hostname = distro.hostname.clone();
@@ -395,6 +404,7 @@ impl VeyraShell {
             &pkg_search,
             &proc_search,
             &service_search,
+            &startup_search,
             &printer_name,
             &printer_address,
             &printer_model,
@@ -403,11 +413,19 @@ impl VeyraShell {
             &font_preview_input,
             &hostname_input,
         ] {
-            subs.push(cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _, cx| {
+            subs.push(cx.subscribe_in(inp, window, |this, input, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    if *input == this.pkg_search {
+                        this.pkg_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    } else if *input == this.language_search {
+                        this.language_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    } else if *input == this.service_search {
+                        this.service_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    }
+                }
                 if matches!(ev, InputEvent::Change | InputEvent::Focus | InputEvent::Blur) {
                     cx.notify();
                 }
-                let _ = this;
             }));
         }
 
@@ -479,6 +497,8 @@ impl VeyraShell {
             "appimages" => NavSection::AppImages,
             "applications" | "apps" => NavSection::Applications,
             "fonts" => NavSection::Fonts,
+            "displays" => NavSection::Displays,
+            "startup" => NavSection::Startup,
             "appearance" => NavSection::Appearance,
             "backups" => NavSection::Backups,
             "health" | "doctor" => NavSection::Health,
@@ -615,6 +635,7 @@ impl VeyraShell {
             selected_pkg_id: None,
             selected_flatpak_report: None,
             pending_updates: Vec::new(),
+            visible_updates: 48,
             checking_updates: false,
             updates_checked: false,
             arch_orphans: Vec::new(),
@@ -633,11 +654,18 @@ impl VeyraShell {
             store_search,
             store_search_epoch: 0,
             store_list_scroll: UniformListScrollHandle::new(),
+            service_scroll: UniformListScrollHandle::new(),
+            language_scroll: UniformListScrollHandle::new(),
+            pkg_scroll: UniformListScrollHandle::new(),
             service_tab: ServiceTab::System,
             service_filter: ServiceFilter::All,
             system_units: Vec::new(),
             user_units: Vec::new(),
-            autostart_entries: Vec::new(),
+            startup: Default::default(),
+            startup_search,
+            displays: Default::default(),
+            loading_sections: HashSet::new(),
+            loaded_sections: HashSet::new(),
             selected_unit_name: None,
             selected_unit_logs: Vec::new(),
             network: NetworkSnapshot::default(),
@@ -740,7 +768,7 @@ impl VeyraShell {
         if initial_font_tab == FontHubTab::Defaults {
             shell.load_language_fonts(cx);
         }
-        if matches!(initial_section, NavSection::Health | NavSection::Printers | NavSection::Appearance | NavSection::Backups) {
+        if matches!(initial_section, NavSection::Startup | NavSection::Displays | NavSection::Health | NavSection::Printers | NavSection::Appearance | NavSection::Backups) {
             shell.refresh_active(cx);
         }
         shell.start_telemetry_loop(cx);
@@ -748,9 +776,9 @@ impl VeyraShell {
         shell.reload_packages(cx);
         shell.reload_connectivity(cx);
         shell.reload_devices(cx);
-        shell.reload_services(cx);
+        if initial_section == NavSection::Services { shell.reload_services(cx); }
         shell.reload_cleaner(cx);
-        shell.reload_storage_hw(cx);
+        if initial_section == NavSection::StorageCleaner { shell.reload_storage_hw(cx); }
         shell.reload_sys_control(cx);
         shell.reload_fonts(cx);
         if shell.font_hub_tab == FontHubTab::Google {
@@ -814,13 +842,26 @@ impl VeyraShell {
     }
 
     pub fn navigate(&mut self, section: NavSection, cx: &mut Context<Self>) {
+        if self.active_section == NavSection::Displays && section != NavSection::Displays {
+            self.displays.drop_screen();
+            if self.displays.preview.is_some() { self.finish_displays(false, cx); }
+        }
         self.active_section = section;
         self.command_palette_open = false;
-        if matches!(section, NavSection::Health | NavSection::Printers | NavSection::Appearance | NavSection::Backups) {
+        if matches!(section, NavSection::Health | NavSection::Printers | NavSection::Appearance | NavSection::Backups | NavSection::Startup)
+            || (section == NavSection::Displays && !self.displays.editing())
+        {
             self.refresh_active(cx);
         }
+        if !self.loaded_sections.contains(&section) && !self.loading_sections.contains(&section) {
+            match section {
+                NavSection::Services => self.reload_services(cx),
+                NavSection::StorageCleaner => self.reload_storage_hw(cx),
+                _ => {}
+            }
+        }
         if section == NavSection::Fonts {
-            if self.font_inventory.families.is_empty() {
+            if self.font_inventory.families.is_empty() && !self.fonts_loading {
                 self.reload_fonts(cx);
             }
             if self.font_hub_tab == FontHubTab::Google && self.google_fonts.is_empty() {
@@ -886,6 +927,7 @@ impl VeyraShell {
         };
         match dialog.action {
             ConfirmAction::UninstallAppImage(item) => self.uninstall_appimage(*item, cx),
+            ConfirmAction::Startup(item, action) => self.startup_task(Some((*item, action)), cx),
             ConfirmAction::Desktop(kind, value) => self.desktop_task(Some((kind, value)), cx),
             ConfirmAction::RestoreSnapshot(item, options) => self.restore_snapshot(*item, options, cx),
             ConfirmAction::Print(action) => self.update_printers(Some(action), cx),
@@ -949,6 +991,8 @@ impl VeyraShell {
             NavSection::Applications => self.reload_packages(cx),
             NavSection::Appearance => self.desktop_task(None, cx),
             NavSection::Backups => self.load_backups(cx),
+            NavSection::Displays => self.refresh_displays(cx),
+            NavSection::Startup => self.startup_task(None, cx),
             NavSection::Health => self.scan_health(cx),
             NavSection::Printers => self.update_printers(None, cx),
             NavSection::Fonts => self.refresh_fonts_tab(cx),
@@ -976,6 +1020,12 @@ impl VeyraShell {
 
     // ---------- Theme & Font Live Controls ----------
 
+    pub(crate) fn save_preferences(&mut self) {
+        if let Err(e) = self.config.save() {
+            self.status_message = format!("Session only. {e}");
+        }
+    }
+
     fn reapply_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resolved_ui_font = self
             .system_fonts
@@ -990,7 +1040,7 @@ impl VeyraShell {
             Some(window),
             cx,
         );
-        let _ = self.config.save();
+        self.save_preferences();
         cx.refresh_windows();
         cx.notify();
     }
@@ -1024,8 +1074,8 @@ impl VeyraShell {
 
     pub fn set_density(&mut self, dens: UiDensity, cx: &mut Context<Self>) {
         self.config.appearance.density = dens;
-        let _ = self.config.save();
         self.status_message = "Changes apply immediately".to_string();
+        self.save_preferences();
         cx.notify();
     }
 
@@ -1061,9 +1111,7 @@ impl VeyraShell {
     pub fn rescan_appimages(&mut self, cx: &mut Context<Self>) {
         let cfg = self.config.appimages.clone();
         cx.spawn(async move |this, cx| {
-            let (report, plan, latest_bak) = cx
-                .background_executor()
-                .spawn(async move {
+            let (report, plan, latest_bak) = smol::unblock(move || {
                     let report = AppImageManager::new(cfg).scan();
                     let plan = build_organize_plan(&report);
                     let latest_bak = latest_migration_backup();
@@ -1622,9 +1670,7 @@ impl VeyraShell {
         self.packages_loading = true;
         let caps = self.capabilities.clone();
         cx.spawn(async move |this, cx| {
-            let (inv, orphans) = cx
-                .background_executor()
-                .spawn(async move {
+            let (inv, orphans) = smol::unblock(move || {
                     let inv = load_package_inventory(&caps);
                     let orphans = list_arch_orphans(&caps);
                     (inv, orphans)
@@ -1908,15 +1954,14 @@ impl VeyraShell {
 
         let caps = self.capabilities.clone();
         cx.spawn(async move |this, cx| {
-            let updates = cx
-                .background_executor()
-                .spawn(async move { check_all_updates(&caps) })
+            let updates = smol::unblock(move || check_all_updates(&caps))
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.checking_updates = false;
                 shell.updates_checked = true;
                 let count = updates.len();
                 shell.pending_updates = updates;
+                shell.visible_updates = 48;
                 shell.status_message = if count == 0 {
                     "Up to date".to_string()
                 } else {
@@ -2026,9 +2071,7 @@ impl VeyraShell {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
+            let res = smol::unblock(move || {
                     if query.is_empty() {
                         fetch_store_browse(category, source_filter, &caps, force_refresh)
                     } else {
@@ -2214,21 +2257,21 @@ impl VeyraShell {
     }
 
     pub fn reload_services(&mut self, cx: &mut Context<Self>) {
+        if !self.loading_sections.insert(NavSection::Services) { return; }
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let (sys, usr, auto) = cx
-                .background_executor()
-                .spawn(async move {
+            let (sys, usr) = smol::unblock(move || {
                     (
                         list_systemd_units(ServiceScope::System),
                         list_systemd_units(ServiceScope::User),
-                        list_autostart(),
                     )
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.loading_sections.remove(&NavSection::Services);
+                shell.loaded_sections.insert(NavSection::Services);
                 shell.system_units = sys;
                 shell.user_units = usr;
-                shell.autostart_entries = auto;
                 if shell.selected_unit_name.is_none()
                     && let Some(first) = shell.system_units.first()
                 {
@@ -2293,31 +2336,11 @@ impl VeyraShell {
         .detach();
     }
 
-    pub fn toggle_autostart_entry(
-        &mut self,
-        entry: AutostartEntry,
-        enable: bool,
-        cx: &mut Context<Self>,
-    ) {
-        match toggle_autostart(&entry, enable) {
-            Ok(()) => {
-                self.status_message = format!(
-                    "{} {}",
-                    if enable { "Enabled" } else { "Disabled" },
-                    entry.name
-                );
-                self.reload_services(cx);
-            }
-            Err(e) => self.status_message = format!("Autostart update failed: {e}"),
-        }
-        cx.notify();
-    }
-
     pub fn reload_connectivity(&mut self, cx: &mut Context<Self>) {
+        self.loading_sections.insert(NavSection::Connectivity);
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let (net, bt, fw, saved) = cx
-                .background_executor()
-                .spawn(async move {
+            let (net, bt, fw, saved) = smol::unblock(move || {
                     (
                         load_network_snapshot(),
                         load_bluetooth_snapshot(),
@@ -2327,6 +2350,8 @@ impl VeyraShell {
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.loading_sections.remove(&NavSection::Connectivity);
+                shell.loaded_sections.insert(NavSection::Connectivity);
                 shell.network = net;
                 shell.bluetooth = bt;
                 shell.firewall = fw;
@@ -2532,12 +2557,14 @@ impl VeyraShell {
     }
 
     pub fn reload_devices(&mut self, cx: &mut Context<Self>) {
+        self.loading_sections.insert(NavSection::DevicesPower);
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let dev = cx
-                .background_executor()
-                .spawn(async move { load_devices_snapshot() })
+            let dev = smol::unblock(load_devices_snapshot)
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.loading_sections.remove(&NavSection::DevicesPower);
+                shell.loaded_sections.insert(NavSection::DevicesPower);
                 shell.last_applied_volume = dev.audio.volume_percent;
                 if let Some(br) = dev.brightness_percent {
                     shell.last_applied_brightness = br;
@@ -2589,9 +2616,7 @@ impl VeyraShell {
     pub fn reload_cleaner(&mut self, cx: &mut Context<Self>) {
         let caps = self.capabilities.clone();
         cx.spawn(async move |this, cx| {
-            let targets = cx
-                .background_executor()
-                .spawn(async move { scan_cleanup_targets(&caps) })
+            let targets = smol::unblock(move || scan_cleanup_targets(&caps))
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.cleanup_targets = targets;
@@ -2602,12 +2627,14 @@ impl VeyraShell {
     }
 
     pub fn reload_storage_hw(&mut self, cx: &mut Context<Self>) {
+        if !self.loading_sections.insert(NavSection::StorageCleaner) { return; }
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let hw = cx
-                .background_executor()
-                .spawn(async move { load_storage_hardware_snapshot() })
+            let hw = smol::unblock(load_storage_hardware_snapshot)
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.loading_sections.remove(&NavSection::StorageCleaner);
+                shell.loaded_sections.insert(NavSection::StorageCleaner);
                 shell.storage_hw = hw;
                 cx.notify();
             });
@@ -2888,9 +2915,7 @@ impl VeyraShell {
 
     pub fn reload_sys_control(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let sc = cx
-                .background_executor()
-                .spawn(async move { load_system_control_snapshot() })
+            let sc = smol::unblock(load_system_control_snapshot)
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.distro.hostname = sc.hostname.clone();
@@ -3034,9 +3059,7 @@ impl VeyraShell {
             self.fonts_loading = true;
         }
         cx.spawn(async move |this, cx| {
-            let (inv, sys_fonts) = cx
-                .background_executor()
-                .spawn(async move { (load_installed_fonts(), discover_system_fonts()) })
+            let (inv, sys_fonts) = smol::unblock(move || { (load_installed_fonts(), discover_system_fonts()) })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.font_inventory = inv;
@@ -3098,7 +3121,7 @@ impl VeyraShell {
         match tab {
             FontHubTab::Defaults => self.load_language_fonts(cx),
             FontHubTab::Installed => {
-                if self.font_inventory.families.is_empty() {
+                if self.font_inventory.families.is_empty() && !self.fonts_loading {
                     self.reload_fonts(cx);
                 }
             }
@@ -3157,9 +3180,7 @@ impl VeyraShell {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { fetch_google_fonts_catalog(force_refresh) })
+            let res = smol::unblock(move || fetch_google_fonts_catalog(force_refresh))
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.google_fonts_loading = false;
@@ -3531,6 +3552,22 @@ impl VeyraShell {
                 action: CommandAction::Navigate(NavSection::Applications),
             },
             PaletteCommand {
+                id: "nav-displays".into(),
+                title: "Displays".into(),
+                subtitle: "Arrange monitors, screens, resolution, scale, orientation and refresh rate".into(),
+                shortcut: None,
+                icon: NavSection::Displays.icon(),
+                action: CommandAction::Navigate(NavSection::Displays),
+            },
+            PaletteCommand {
+                id: "nav-startup".into(),
+                title: "Startup Apps".into(),
+                subtitle: "Launch apps at login, XDG autostart and Hyprland dotfiles".into(),
+                shortcut: None,
+                icon: NavSection::Startup.icon(),
+                action: CommandAction::Navigate(NavSection::Startup),
+            },
+            PaletteCommand {
                 id: "nav-appearance".into(),
                 title: "Desktop appearance".into(),
                 subtitle: "Wallpaper, background, GTK themes, colors, icons and cursor".into(),
@@ -3597,7 +3634,7 @@ impl VeyraShell {
             PaletteCommand {
                 id: "nav-services".into(),
                 title: "Go to Services".into(),
-                subtitle: "Systemd units, journalctl logs, autostart".into(),
+                subtitle: "Systemd units and journal logs".into(),
                 shortcut: Some(("Ctrl", "6")),
                 icon: IconName::SquareTerminal,
                 action: CommandAction::Navigate(NavSection::Services),
@@ -3833,6 +3870,30 @@ impl VeyraShell {
 
     // ---------- Unified Full-Width Lycoris-Caliber Chrome ----------
 
+    fn busy_here(&self) -> bool {
+        let section = self.active_section;
+        self.loading_sections.contains(&section) || match section {
+            NavSection::Discover => self.store_loading,
+            NavSection::AppImages => !self.appimage_inventory_ready,
+            NavSection::Applications => self.packages_loading,
+            NavSection::Updates => self.checking_updates,
+            NavSection::Fonts => match self.font_hub_tab {
+                FontHubTab::Defaults => self.language_fonts.busy,
+                FontHubTab::Google => self.google_fonts_loading || self.loading_preview_family.is_some(),
+                _ => self.fonts_loading,
+            },
+            NavSection::Settings => self.default_apps_loading,
+            NavSection::StorageCleaner => self.disk_usage_loading,
+            NavSection::Health => self.health.busy,
+            NavSection::Printers => self.printing.busy,
+            NavSection::Appearance => self.personal.desktop_busy,
+            NavSection::Backups => self.personal.busy,
+            NavSection::Startup => self.startup.busy,
+            NavSection::Displays => self.displays.busy,
+            _ => false,
+        }
+    }
+
     fn render_unified_topbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &self.palette;
         let sidebar_w = if self.sidebar_collapsed { 52.0 } else { 224.0 };
@@ -3915,6 +3976,9 @@ impl VeyraShell {
                         row.child(veyra_btn("tb-check-upd", if self.checking_updates { "Checking…" } else { "Check updates" },
                             Some(IconName::RotateCw), BtnTone::Ghost, p)
                             .on_click(cx.listener(|this, _, _, cx| this.trigger_check_updates(cx))))
+                    })
+                    .when(self.busy_here() && !self.config.general.reduce_motion, |row| {
+                        row.child(gpui_kit::component::spinner::Spinner::new().color(p.accent))
                     })
                     .when_some(related, |row, tab| {
                         row.child(veyra_btn("tb-related", tab.label(), Some(IconName::Settings), BtnTone::Ghost, p)
@@ -4122,11 +4186,13 @@ impl VeyraShell {
                     .child(nav_row(NavSection::Discover, None, cx))
                     .child(nav_row(NavSection::Applications, None, cx))
                     .child(nav_row(NavSection::AppImages, None, cx))
+                    .child(nav_row(NavSection::Startup, None, cx))
                     .when(!collapsed, |el| el.child(group_label("Personalization")))
                     .child(nav_row(NavSection::Appearance, None, cx))
                     .child(nav_row(NavSection::Fonts, None, cx))
                     .when(!collapsed, |el| el.child(group_label("Connections & devices")))
                     .child(nav_row(NavSection::Connectivity, None, cx))
+                    .child(nav_row(NavSection::Displays, None, cx))
                     .child(nav_row(NavSection::DevicesPower, None, cx))
                     .child(nav_row(NavSection::Printers, None, cx))
                     .when(!collapsed, |el| el.child(group_label("Storage & recovery")))
@@ -5162,7 +5228,10 @@ impl Render for VeyraShell {
                 | NavSection::Settings
         );
 
-        let active_view: AnyElement = match self.active_section {
+        let active_view: AnyElement = if self.loading_sections.contains(&self.active_section)
+            && !self.loaded_sections.contains(&self.active_section) {
+            crate::widgets::loading_rows("Reading system data…", &p, self.config.general.reduce_motion).into_any_element()
+        } else { match self.active_section {
             NavSection::Overview => views::overview::render_overview(self, window, cx).into_any_element(),
             NavSection::Discover => {
                 views::discover::render_discover(self, window, cx).into_any_element()
@@ -5173,6 +5242,8 @@ impl Render for VeyraShell {
             NavSection::Applications => {
                 views::packages::render_applications(self, window, cx).into_any_element()
             }
+            NavSection::Displays => views::displays::render(self, window, cx).into_any_element(),
+            NavSection::Startup => views::startup::render(self, window, cx).into_any_element(),
             NavSection::Appearance => views::personal::appearance(self, cx).into_any_element(),
             NavSection::Backups => views::personal::backups(self, cx).into_any_element(),
             NavSection::Health => views::health::render(self, cx).into_any_element(),
@@ -5195,7 +5266,7 @@ impl Render for VeyraShell {
             NavSection::Settings => {
                 views::settings::render_settings(self, window, cx).into_any_element()
             }
-        };
+        }};
 
         let active_view = if self.config.general.reduce_motion {
             active_view
@@ -5204,8 +5275,8 @@ impl Render for VeyraShell {
                 .child(active_view)
                 .with_animation(
                     SharedString::from(format!("page-{}", self.active_section.title())),
-                    Animation::new(Duration::from_millis(155)).with_easing(ease_out),
-                    |el, t| el.opacity(0.35 + 0.65 * t),
+                    Animation::new(Duration::from_millis(110)).with_easing(ease_out),
+                    |el, t| el.opacity(0.7 + 0.3 * t),
                 ).into_any_element()
         };
 

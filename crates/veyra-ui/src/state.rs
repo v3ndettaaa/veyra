@@ -34,6 +34,8 @@ actions!(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavSection {
+    Displays,
+    Startup,
     Appearance,
     Backups,
     Overview,
@@ -55,6 +57,8 @@ pub enum NavSection {
 impl NavSection {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Displays => "Displays",
+            Self::Startup => "Startup Apps",
             Self::Appearance => "Appearance",
             Self::Backups => "Backup & Restore",
             Self::Overview => "Overview",
@@ -76,6 +80,8 @@ impl NavSection {
 
     pub fn hint(self) -> &'static str {
         match self {
+            Self::Displays => "Arrange monitors, resolution, scaling and refresh rate",
+            Self::Startup => "Choose apps to launch when you sign in",
             Self::Overview => "Quick actions and usage charts",
             Self::Health => "Check for problems and review fixes",
             Self::Updates => "Update Veyra and installed packages",
@@ -97,6 +103,8 @@ impl NavSection {
 
     pub fn icon(self) -> IconName {
         match self {
+            Self::Displays => IconName::Maximize,
+            Self::Startup => IconName::Play,
             Self::Appearance => IconName::Palette,
             Self::Backups => IconName::Undo,
             Self::Overview => IconName::LayoutDashboard,
@@ -194,7 +202,6 @@ impl AppImageFilter {
 pub enum ServiceTab {
     System,
     User,
-    Autostart,
 }
 
 impl ServiceTab {
@@ -202,7 +209,6 @@ impl ServiceTab {
         match self {
             Self::System => Some(ServiceScope::System),
             Self::User => Some(ServiceScope::User),
-            Self::Autostart => None,
         }
     }
 }
@@ -354,6 +360,7 @@ pub struct PaletteCommand {
 
 #[derive(Clone)]
 pub enum ConfirmAction {
+    Startup(Box<veyra_system::startup::Item>, veyra_system::startup::Action),
     Desktop(veyra_system::appearance::Kind, String),
     RestoreSnapshot(Box<veyra_system::backup::Snapshot>, veyra_system::backup::Selection),
     UninstallAppImage(Box<AppImageItem>),
@@ -383,6 +390,7 @@ pub enum ConfirmAction {
 impl ConfirmAction {
     pub fn is_destructive(&self) -> bool {
         match self {
+            Self::Startup(_, action) => matches!(action, veyra_system::startup::Action::Remove),
             Self::Print(action) => matches!(
                 action,
                 veyra_system::printing::Action::Remove(_) | veyra_system::printing::Action::Cancel(_)

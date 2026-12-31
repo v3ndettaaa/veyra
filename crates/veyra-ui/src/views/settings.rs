@@ -154,8 +154,8 @@ fn render_general_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.config.general.auto_check_updates =
                                 !this.config.general.auto_check_updates;
-                            let _ = this.config.save();
                             this.status_message = "Changes apply immediately".into();
+                            this.save_preferences();
                             cx.notify();
                         })),
                     p,
@@ -176,8 +176,8 @@ fn render_general_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.config.general.refresh_interval_ms = ms;
-                                        let _ = this.config.save();
                                         this.status_message = "Takes effect on next launch".into();
+                                        this.save_preferences();
                                         cx.notify();
                                     },
                                 ))
@@ -758,7 +758,7 @@ fn render_appimages_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                         cx.listener(|this, _, _, cx| {
                             this.config.appimages.prefer_delta_updates =
                                 !this.config.appimages.prefer_delta_updates;
-                            let _ = this.config.save();
+                            this.save_preferences();
                             cx.notify();
                         }),
                     ),
@@ -771,7 +771,7 @@ fn render_appimages_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                         |this, _, _, cx| {
                             this.config.appimages.keep_rollback_backup =
                                 !this.config.appimages.keep_rollback_backup;
-                            let _ = this.config.save();
+                            this.save_preferences();
                             cx.notify();
                         },
                     )),
@@ -784,7 +784,7 @@ fn render_appimages_tab(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> imp
                         |this, _, _, cx| {
                             this.config.appimages.auto_extract_icons =
                                 !this.config.appimages.auto_extract_icons;
-                            let _ = this.config.save();
+                            this.save_preferences();
                             cx.notify();
                         },
                     )),

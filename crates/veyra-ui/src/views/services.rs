@@ -1,8 +1,8 @@
 use crate::shell::VeyraShell;
 use crate::state::{ServiceFilter, ServiceTab};
 use crate::widgets::{
-    BtnTone, empty_state, section_heading, segment_item, segmented_track, status_dot, tag,
-    veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input, veyra_toggle,
+    BtnTone, empty_state, section_heading, segment_item, segmented_track, status_dot,
+    veyra_btn, veyra_btn_sm, veyra_icon_btn, veyra_input,
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -84,131 +84,19 @@ pub fn render_services(
                         cx.notify();
                     })),
                 )
-                .child(
-                    segment_item(
-                        "svc-auto",
-                        format!("Autostart {}", shell.autostart_entries.len()),
-                        shell.service_tab == ServiceTab::Autostart,
-                        p,
-                    )
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.service_tab = ServiceTab::Autostart;
-                        cx.notify();
-                    })),
-                ),
+                .child(veyra_btn_sm("svc-startup", "Startup ↗", None, BtnTone::Ghost, p)
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(crate::state::NavSection::Startup, cx)))),
         );
-
-    if shell.service_tab == ServiceTab::Autostart {
-        let filtered: Vec<_> = shell
-            .autostart_entries
-            .iter()
-            .filter(|e| {
-                query.is_empty()
-                    || e.name.to_lowercase().contains(&query)
-                    || e.exec.to_lowercase().contains(&query)
-            })
-            .cloned()
-            .collect();
-
-        return v_flex()
-            .size_full()
-            .bg(p.bg_canvas)
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .px(px(36.0))
-                    .py(px(28.0))
-                    .overflow_y_scrollbar()
-                    .id("auto-scroll")
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .child(if filtered.is_empty() {
-                                empty_state(
-                                    "No autostart entries",
-                                    "Desktop autostart items live in ~/.config/autostart and /etc/xdg/autostart.",
-                                    p,
-                                )
-                            } else {
-                                let mut rows = v_flex().w_full().max_w(px(780.0));
-                                for entry in filtered {
-                                    let e_clone = entry.clone();
-                                    let enabled = entry.enabled;
-                                    rows = rows.child(
-                                        h_flex()
-                                            .w_full()
-                                            .px(px(6.0))
-                                            .py(px(12.0))
-                                            .rounded(px(6.0))
-                                            .border_b_1()
-                                            .border_color(p.hairline)
-                                            .hover(|s| s.bg(p.bg_hover))
-                                            .justify_between()
-                                            .items_center()
-                                            .gap(px(16.0))
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap(px(2.0))
-                                                    .child(
-                                                        h_flex()
-                                                            .gap(px(7.0))
-                                                            .items_center()
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .text_color(p.text_primary)
-                                                                    .child(entry.name.clone()),
-                                                            )
-                                                            .when(entry.is_system_wide, |el| {
-                                                                el.child(tag("System", p.bg_control, p.text_muted))
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_family(mono.clone())
-                                                            .text_color(p.text_muted)
-                                                            .truncate()
-                                                            .child(entry.exec.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                veyra_toggle(
-                                                    SharedString::from(format!("auto-{}", entry.filename)),
-                                                    enabled,
-                                                    p,
-                                                )
-                                                .aria_label(entry.name.clone())
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.toggle_autostart_entry(e_clone.clone(), !enabled, cx);
-                                                })),
-                                            ),
-                                    );
-                                }
-                                rows
-                            }),
-                    ),
-            )
-            .into_any_element();
-    }
 
     let units_source = match shell.service_tab {
         ServiceTab::System => &shell.system_units,
         ServiceTab::User => &shell.user_units,
-        ServiceTab::Autostart => unreachable!(),
     };
 
     let filtered: Vec<_> = units_source
         .iter()
-        .filter(|u| {
+        .enumerate()
+        .filter(|(_, u)| {
             let state_ok = match shell.service_filter {
                 ServiceFilter::All => true,
                 ServiceFilter::Active => u.is_active(),
@@ -223,15 +111,15 @@ pub fn render_services(
             }
             u.name.to_lowercase().contains(&query) || u.description.to_lowercase().contains(&query)
         })
-        .take(150)
-        .cloned()
+        .map(|(index, _)| index)
         .collect();
 
     let selected = shell
         .selected_unit_name
         .as_ref()
-        .and_then(|n| filtered.iter().find(|u| &u.name == n))
+        .and_then(|n| filtered.iter().find(|i| &units_source[**i].name == n))
         .or_else(|| filtered.first())
+        .map(|i| &units_source[*i])
         .cloned();
 
     h_flex()
@@ -295,98 +183,113 @@ pub fn render_services(
                         .min_h_0()
                         .w_full()
                         .p(px(8.0))
-                        .overflow_y_scrollbar()
-                        .id("svc-list-scroll")
+                        .overflow_hidden()
                         .child(if filtered.is_empty() {
-                            empty_state("No matching units", "Try changing the state filter.", p)
+                            empty_state("No matching units", "Try changing the state filter.", p).into_any_element()
                         } else {
-                            let mut rows = v_flex().w_full().gap(px(1.0));
-                            for unit in &filtered {
-                                let is_sel = selected.as_ref().is_some_and(|s| s.name == unit.name);
-                                let dot = if unit.is_failed() {
-                                    p.danger
-                                } else if unit.is_active() {
-                                    p.success
-                                } else {
-                                    p.text_faint
+                            let entity = cx.entity();
+                            let mono = mono.clone();
+                            let selected = selected.clone();
+                            let list = uniform_list("service-rows", filtered.len(), move |range: std::ops::Range<usize>, _: &mut Window, cx: &mut App| {
+                                let shell = entity.read(cx);
+                                let p = &shell.palette;
+                                let units_source = match shell.service_tab {
+                                    ServiceTab::System => &shell.system_units,
+                                    ServiceTab::User => &shell.user_units,
                                 };
-                                let uname = unit.name.clone();
-                                let scope = unit.scope;
+                                let mut rows = Vec::with_capacity(range.len());
+                                for index in range {
+                                    let Some(unit) = units_source.get(filtered[index]) else { continue };
+                                    let ent = entity.clone();
+                                    let is_sel = selected.as_ref().is_some_and(|s| s.name == unit.name);
+                                    let dot = if unit.is_failed() {
+                                        p.danger
+                                    } else if unit.is_active() {
+                                        p.success
+                                    } else {
+                                        p.text_faint
+                                    };
+                                    let uname = unit.name.clone();
+                                    let scope = unit.scope;
 
-                                rows = rows.child(
-                                    div()
-                                        .id(SharedString::from(format!("unit-{}", unit.name)))
-                                        .w_full()
-                                        .px(px(10.0))
-                                        .py(px(shell.config.appearance.density.row_padding_y()))
-                                        .rounded(px(6.0))
-                                        .bg(if is_sel {
-                                            p.accent_wash
-                                        } else {
-                                            hsla(0., 0., 0., 0.)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(if is_sel {
-                                                p.accent_wash_hover
+                                    rows.push(
+                                        div()
+                                            .id(SharedString::from(format!("unit-{}", unit.name)))
+                                            .w_full()
+                                            .px(px(10.0))
+                                            .py(px(shell.config.appearance.density.row_padding_y()))
+                                            .rounded(px(6.0))
+                                            .bg(if is_sel {
+                                                p.accent_wash
                                             } else {
-                                                p.bg_hover
+                                                hsla(0., 0., 0., 0.)
                                             })
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_systemd_unit(uname.clone(), scope, cx);
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .justify_between()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    h_flex()
-                                                        .gap(px(9.0))
-                                                        .items_center()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .child(status_dot(dot))
-                                                        .child(
-                                                            v_flex()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .font_family(mono.clone())
-                                                                        .text_color(p.text_primary)
-                                                                        .truncate()
-                                                                        .child(unit.name.clone()),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(p.text_muted)
-                                                                        .truncate()
-                                                                        .child(
-                                                                            unit.description
-                                                                                .clone(),
-                                                                        ),
-                                                                ),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(p.text_muted)
-                                                        .flex_shrink_0()
-                                                        .child(unit.unit_file_state.clone()),
-                                                ),
-                                        ),
-                                );
-                            }
-                            rows
+                                            .hover(|s| {
+                                                s.bg(if is_sel {
+                                                    p.accent_wash_hover
+                                                } else {
+                                                    p.bg_hover
+                                                })
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                ent.update(cx, |this, cx| this.select_systemd_unit(uname.clone(), scope, cx));
+                                            })
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .justify_between()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(9.0))
+                                                            .items_center()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .child(status_dot(dot))
+                                                            .child(
+                                                                v_flex()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .font_family(mono.clone())
+                                                                            .text_color(p.text_primary)
+                                                                            .truncate()
+                                                                            .child(unit.name.clone()),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_color(p.text_muted)
+                                                                            .truncate()
+                                                                            .child(
+                                                                                unit.description
+                                                                                    .clone(),
+                                                                            ),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(p.text_muted)
+                                                            .flex_shrink_0()
+                                                            .child(unit.unit_file_state.clone()),
+                                                    ),
+                                            ),
+                                    );
+                                }
+                                rows
+                            }).size_full().track_scroll(&shell.service_scroll);
+                            div().relative().size_full().child(list)
+                                .child(gpui_kit::component::scroll::Scrollbar::vertical(&shell.service_scroll))
+                                .into_any_element()
                         }),
                 ),
         )
@@ -409,7 +312,7 @@ pub fn render_services(
                     let scope = unit.scope;
                     let enabled = unit.is_enabled();
 
-                    let all_logs_text = shell.selected_unit_logs.join("\n");
+                    let all_logs_text = SharedString::from(shell.selected_unit_logs.join("\n"));
                     let all_logs_for_btn = all_logs_text.clone();
                     let log_count = shell.selected_unit_logs.len();
                     let entity = cx.entity();
@@ -460,7 +363,7 @@ pub fn render_services(
                                             .icon(IconName::Copy)
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    ac.clone(),
+                                                    ac.to_string(),
                                                 ));
                                                 ea.update(cx, |this, cx| {
                                                     this.status_message = format!(
@@ -593,7 +496,7 @@ pub fn render_services(
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(txt.clone()),
+                                                        ClipboardItem::new_string(txt.to_string()),
                                                     );
                                                     this.status_message = format!(
                                                         "Copied {log_count} log lines to clipboard"

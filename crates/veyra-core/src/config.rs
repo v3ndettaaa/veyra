@@ -1,7 +1,16 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+/// Treat links and files inside Git working trees as externally maintained.
+pub fn managed_path(path: &Path) -> bool {
+    path.ancestors().any(|p| {
+        p.is_symlink() || p.join(".git").is_file() || p.join(".git/HEAD").is_file()
+    }) || path.metadata().is_ok_and(|m| m.is_file() && m.nlink() > 1)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -253,6 +262,11 @@ impl VeyraConfig {
     }
 
     pub fn save_to_path(&self, path: &Path) -> Result<()> {
+        anyhow::ensure!(
+            !managed_path(path),
+            "Veyra settings are linked or version controlled at {}. Edit the source directly.",
+            path.display()
+        );
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating config dir {}", parent.display()))?;
@@ -260,10 +274,10 @@ impl VeyraConfig {
         let mut copy = self.clone();
         copy.clamp();
         let serialized = toml::to_string_pretty(&copy).context("serializing VeyraConfig")?;
-        let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, serialized)
-            .with_context(|| format!("writing temp config {}", tmp.display()))?;
-        fs::rename(&tmp, path)
+        let parent = path.parent().context("Missing settings directory")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.write_all(serialized.as_bytes())?;
+        tmp.persist(path)
             .with_context(|| format!("replacing config {}", path.display()))?;
         Ok(())
     }
@@ -312,6 +326,18 @@ mod tests {
         assert!((loaded.appearance.opacity - 1.0).abs() < f32::EPSILON);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_preserves_linked_dotfiles() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("managed.toml");
+        fs::write(&file, "original").unwrap();
+        let link = root.path().join("config.toml");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(VeyraConfig::default().save_to_path(&link).is_err());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_to_string(file).unwrap(), "original");
     }
 
     #[test]

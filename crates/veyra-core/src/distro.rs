@@ -61,10 +61,7 @@ impl DistroInfo {
                     "PRETTY_NAME" => pretty_name = val,
                     "ID" => id = val.to_lowercase(),
                     "ID_LIKE" => {
-                        id_like = val
-                            .split_whitespace()
-                            .map(|s| s.to_lowercase())
-                            .collect();
+                        id_like = val.split_whitespace().map(|s| s.to_lowercase()).collect();
                     }
                     "VERSION_ID" if !val.is_empty() => version_id = Some(val),
                     _ => {}
@@ -127,82 +124,164 @@ impl DistroInfo {
     }
 }
 
-/// Detects the active desktop shell / panel layer (e.g. Serpantinum, Noctalia, Waybar, AGS, Quickshell)
-/// using fast, strictly read-only inspection of running `/proc` command lines.
-fn detect_desktop_shell() -> Option<String> {
-    let entries = fs::read_dir("/proc").ok()?;
-    let mut found_serpantinum = false;
-    let mut found_noctalia = false;
-    let mut found_dms = false;
-    let mut found_hyprpanel = false;
-    let mut found_waybar = false;
-    let mut found_ags = false;
-    let mut found_quickshell = false;
+pub fn hyprland_session() -> bool {
+    env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|s| !s.is_empty())
+        || ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION"].iter().any(|k| {
+            env::var(k).is_ok_and(|s| s.split(':').any(|v| v.eq_ignore_ascii_case("hyprland")))
+        })
+}
 
-    for entry in entries.flatten() {
-        let fname = entry.file_name();
-        let Some(pid_str) = fname.to_str() else {
+pub fn shell_name(args: &[&str]) -> Option<&'static str> {
+    let executable = std::path::Path::new(args.first()?)
+        .file_name()?
+        .to_str()?
+        .to_ascii_lowercase();
+    let direct = match executable.as_str() {
+        "serpantinum" | "serpantinum-shell" => "Serpantinum",
+        "noctalia" | "noctalia-shell" => "Noctalia",
+        "dms" | "dankmaterialshell" => "DankMaterialShell",
+        "hyprpanel" => "HyprPanel",
+        "waybar" => "Waybar",
+        "ags" => "AGS",
+        "eww" => "Eww",
+        "quickshell" | "quickshell-debug" | "qs" => "Quickshell",
+        "gjs" | "gjs-console" | "python3" | "bash" | "sh" => "",
+        _ => return None,
+    };
+    if !matches!(direct, "Quickshell" | "") {
+        return Some(direct);
+    }
+    let mut paths = vec![args[0]];
+    if direct.is_empty() {
+        if let Some(script) = args.get(1).filter(|s| !s.starts_with('-')) {
+            paths.push(script);
+        }
+    } else {
+        let config = args
+            .windows(2)
+            .find_map(|pair| match pair[0] {
+                "-c" | "--config" => Some((true, pair[1])),
+                "-p" | "--path" => Some((false, pair[1])),
+                _ => None,
+            })
+            .or_else(|| {
+                args.iter().find_map(|arg| {
+                    arg.strip_prefix("--config=")
+                        .map(|v| (true, v))
+                        .or_else(|| arg.strip_prefix("--path=").map(|v| (false, v)))
+                })
+            });
+        let mut path = dirs::config_dir().map(|d| d.join("quickshell"));
+        if let Some((named, value)) = config {
+            paths.push(value);
+            path = if named {
+                path.map(|d| d.join(value))
+            } else {
+                Some(std::path::PathBuf::from(value))
+            };
+        }
+        if let Some(mut file) = path.filter(|p| p.is_absolute()) {
+            if file.is_dir() {
+                file.push("shell.qml");
+            }
+            if let Ok(target) = fs::canonicalize(file)
+                && let Some(name) = named_config(&target.to_string_lossy())
+            {
+                return Some(name);
+            }
+        }
+    }
+    paths
+        .into_iter()
+        .find_map(named_config)
+        .or((!direct.is_empty()).then_some(direct))
+}
+fn named_config(path: &str) -> Option<&'static str> {
+    path.split(['/', '=']).find_map(|part| {
+        match part
+            .to_ascii_lowercase()
+            .trim_end_matches(".qml")
+            .trim_end_matches(".sh")
+        {
+            "serpantinum" | "serpantinum-shell" => Some("Serpantinum"),
+            "noctalia" | "noctalia-shell" => Some("Noctalia"),
+            "dankmaterialshell" | "dms" => Some("DankMaterialShell"),
+            "caelestia" | "caelestia-shell" => Some("Caelestia"),
+            "ii" | "illogical-impulse" => Some("Illogical Impulse"),
+            "hyprpanel" => Some("HyprPanel"),
+            _ => None,
+        }
+    })
+}
+
+pub fn detect_desktop_shell() -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = fs::metadata("/proc/self").ok()?.uid();
+    let mut names = std::collections::BTreeSet::new();
+    for proc in fs::read_dir("/proc").ok()?.flatten() {
+        if !proc
+            .file_name()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+            || !proc.metadata().is_ok_and(|m| m.uid() == uid)
+        {
+            continue;
+        }
+        let Ok(raw) = fs::read(proc.path().join("cmdline")) else {
             continue;
         };
-        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(raw) = fs::read(entry.path().join("cmdline")) else {
+        let cmd = String::from_utf8_lossy(&raw);
+        let args: Vec<_> = cmd.split_terminator('\0').collect();
+        let Some(name) = shell_name(&args) else {
             continue;
         };
-        if raw.is_empty() {
-            continue;
+        // Compare only the session identifiers of recognized panel processes.
+        if let Ok(data) = fs::read(proc.path().join("environ")) {
+            let vars = String::from_utf8_lossy(&data);
+            if [
+                "HYPRLAND_INSTANCE_SIGNATURE",
+                "WAYLAND_DISPLAY",
+                "XDG_SESSION_ID",
+            ]
+            .iter()
+            .any(|key| {
+                env::var(key).is_ok_and(|local| {
+                    vars.split('\0').any(|pair| {
+                        pair.split_once('=')
+                            .is_some_and(|(k, v)| k == *key && local != v)
+                    })
+                })
+            }) {
+                continue;
+            }
         }
-        let cmd = String::from_utf8_lossy(&raw).to_lowercase();
-        if cmd.contains("serpantinum") {
-            found_serpantinum = true;
-            break;
-        } else if cmd.contains("noctalia") {
-            found_noctalia = true;
-        } else if cmd.contains("dankmaterialshell") || cmd.contains("/dms") {
-            found_dms = true;
-        } else if cmd.contains("hyprpanel") {
-            found_hyprpanel = true;
-        } else if cmd.contains("waybar") {
-            found_waybar = true;
-        } else if cmd.contains("/ags") || cmd.starts_with("ags\0") {
-            found_ags = true;
-        } else if cmd.contains("quickshell") {
-            found_quickshell = true;
-        }
+        names.insert(name);
     }
-
-    if found_serpantinum {
-        if let Some(ver) = detect_serpantinum_version() {
-            return Some(format!("Serpantinum {ver}"));
-        }
-        return Some("Serpantinum".to_string());
+    if names.contains("Serpantinum") {
+        return Some(
+            detect_serpantinum_version()
+                .map_or_else(|| "Serpantinum".into(), |v| format!("Serpantinum {v}")),
+        );
     }
-    if found_noctalia {
-        return Some("Noctalia".to_string());
-    }
-    if found_dms {
-        return Some("DankMaterialShell".to_string());
-    }
-    if found_hyprpanel {
-        return Some("Hyprpanel".to_string());
-    }
-    if found_waybar {
-        return Some("Waybar".to_string());
-    }
-    if found_ags {
-        return Some("AGS".to_string());
-    }
-    if found_quickshell {
-        return Some("Quickshell".to_string());
-    }
-    None
+    [
+        "Noctalia",
+        "DankMaterialShell",
+        "Caelestia",
+        "Illogical Impulse",
+        "HyprPanel",
+        "Waybar",
+        "AGS",
+        "Eww",
+        "Quickshell",
+    ]
+    .into_iter()
+    .find(|name| names.contains(name))
+    .map(str::to_owned)
 }
 
 fn detect_serpantinum_version() -> Option<String> {
-    let link = dirs::data_local_dir()?
-        .join("serpantinum")
-        .join("current");
+    let link = dirs::data_local_dir()?.join("serpantinum").join("current");
     let target = fs::read_link(link).ok()?;
     parse_serpantinum_version_target(&target.to_string_lossy())
 }
@@ -357,6 +436,39 @@ VERSION_ID="24.04"
         assert_eq!(info.id_like, vec!["debian"]);
         assert_eq!(info.version_id.as_deref(), Some("24.04"));
         assert!(!info.is_arch_family());
+    }
+
+    #[test]
+    fn shell_processes_are_not_window_titles() {
+        assert_eq!(
+            shell_name(&["/usr/bin/qs", "-c", "serpantinum"]),
+            Some("Serpantinum")
+        );
+        assert_eq!(
+            shell_name(&["quickshell", "-p", "/some/noctalia-shell/shell.qml"]),
+            Some("Noctalia")
+        );
+        assert_eq!(shell_name(&["vim", "/home/me/serpantinum/shell.qml"]), None);
+        assert_eq!(shell_name(&["sh", "-c", "launch waybar"]), None);
+    }
+    #[test]
+    fn follows_explicit_quickshell_links() {
+        assert_eq!(
+            shell_name(&["qs", "--config=serpantinum"]),
+            Some("Serpantinum")
+        );
+        assert_eq!(
+            shell_name(&["qs", "-p", "/opt/shells/ii/shell.qml"]),
+            Some("Illogical Impulse")
+        );
+        assert_eq!(
+            shell_name(&["qs", "--config", "noctalia-shell"]),
+            Some("Noctalia")
+        );
+        assert_eq!(
+            shell_name(&["qs", "-c", "custom", "--log", "serpantinum"]),
+            Some("Quickshell")
+        );
     }
 
     #[test]

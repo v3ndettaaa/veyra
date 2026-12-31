@@ -150,7 +150,10 @@ pub fn render_devices(shell: &VeyraShell, cx: &mut Context<VeyraShell>) -> impl 
         .child(
             v_flex()
                 .w_full()
-                .child(section_heading("Displays", p))
+                .child(h_flex().justify_between().items_center()
+                    .child(section_heading("Displays", p))
+                    .child(crate::widgets::veyra_btn_sm("display-management", "Arrange displays", None, crate::widgets::BtnTone::Subtle, p)
+                        .on_click(cx.listener(|s, _, _, cx| s.navigate(crate::state::NavSection::Displays, cx)))))
                 .when_some(dev.brightness_percent, |el, br| {
                     el.child(setting_row(
                         "Screen brightness",

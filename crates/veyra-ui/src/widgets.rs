@@ -749,6 +749,8 @@ pub fn loading_rows(label: &'static str, p: &VeyraPalette, reduced: bool) -> Div
         .gap(px(18.))
         .text_sm()
         .text_color(p.text_secondary)
-        .child(label)
+        .child(h_flex().items_center().gap(px(8.))
+            .when(!reduced, |row| row.child(gpui_kit::component::spinner::Spinner::new().color(p.accent)))
+            .child(label))
         .child(body)
 }
